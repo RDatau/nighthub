@@ -8,6 +8,22 @@ import { t, Language } from '../services/i18n';
 import { BrowserSettingsTab } from './BrowserSettingsTab';
 import { getLocalDateString, resolveBrowserDownloadName } from '../services/fileUtils';
 
+interface YouTubeQualityOption {
+  formatId: string;
+  label: string;
+  qualityLabel: string;
+  height: number;
+  fps?: number;
+  ext?: string;
+  vcodec?: string;
+  acodec?: string;
+  hasAudio?: boolean;
+  videoUrl: string;
+  audioUrl?: string;
+  filesize?: number;
+  sizeText?: string;
+}
+
 interface DetectedVideo {
   url: string;
   type: string;
@@ -15,7 +31,53 @@ interface DetectedVideo {
   size?: string;
   title?: string;
   audioUrl?: string;
+  isPreview?: boolean;
+  duration?: number;
+  sizeBytes?: number;
+  qualities?: YouTubeQualityOption[];
+  selectedQualityId?: string;
+  hasCombinedAudio?: boolean;
+  sourcePageUrl?: string;
 }
+
+interface AdblockLibraryInfo {
+  exists: boolean;
+  lastUpdated: number | null;
+  sizeBytes: number;
+  filterListsCount: number;
+  isUpdating: boolean;
+  engineLoaded: boolean;
+  isFresh: boolean;
+}
+
+const isMouseOverPreview = (video: DetectedVideo): boolean => {
+  if (!video || !video.url) return false;
+  if ((video.qualities && video.qualities.length > 0) || video.type?.startsWith('YOUTUBE')) {
+    return false;
+  }
+  if (video.isPreview) return true;
+  if (typeof video.duration === 'number' && video.duration > 0 && video.duration <= 25) {
+    return true;
+  }
+  const u = video.url.toLowerCase();
+  if (
+    /(?:^|[\/_.-])(preview|hover|teaser|thumb(?:nail)?_?vid|trailer_?mini|mediabook|mini_?preview|animated_?thumb|video_?preview|gif_?mp4)(?:[\/_.-]|\?|$)/i.test(u) ||
+    /\/thumbs?\/.*\.(mp4|webm|m3u8)/i.test(u)
+  ) {
+    return true;
+  }
+  if (
+    typeof video.sizeBytes === 'number' &&
+    video.sizeBytes > 0 &&
+    video.sizeBytes < 3 * 1024 * 1024 &&
+    /\.(mp4|webm|m4v|mov)(\?|$)/i.test(u) &&
+    !u.includes('.m3u8') &&
+    !u.includes('googlevideo.com')
+  ) {
+    return true;
+  }
+  return false;
+};
 
 const formatSpeed = (bytesPerSec?: number) => {
   if (!bytesPerSec || bytesPerSec === 0) return '';
@@ -172,16 +234,58 @@ export const WebSnifferModal = ({
   const [deleteConfirm, setDeleteConfirm] = useState<{ show: boolean, mode: 'all' | 'folder', folderId?: string, folderName?: string }>({ show: false, mode: 'all' });
   const [isExtractingYoutube, setIsExtractingYoutube] = useState(false);
   const [youtubeInput, setYoutubeInput] = useState('');
+  const [youtubeExtractError, setYoutubeExtractError] = useState<string | null>(null);
+  const [filterPreviewVideos, setFilterPreviewVideos] = useState<boolean>(() => {
+    const saved = localStorage.getItem('snifferFilterPreviewVideos');
+    return saved !== null ? saved === 'true' : true;
+  });
+  const filterPreviewVideosRef = useRef(filterPreviewVideos);
+  useEffect(() => {
+    filterPreviewVideosRef.current = filterPreviewVideos;
+    localStorage.setItem('snifferFilterPreviewVideos', String(filterPreviewVideos));
+  }, [filterPreviewVideos]);
+
+  const [adblockLibInfo, setAdblockLibInfo] = useState<AdblockLibraryInfo | null>(null);
+  const [adblockLibStatus, setAdblockLibStatus] = useState<{ status: 'idle' | 'checking' | 'updating' | 'updated' | 'up-to-date' | 'error' | 'cancelled'; message?: string }>({ status: 'idle' });
+
+  const visibleDetectedVideos = useMemo(() => {
+    if (!filterPreviewVideos) return detectedVideos;
+    return detectedVideos.filter(v => !isMouseOverPreview(v));
+  }, [detectedVideos, filterPreviewVideos]);
+
+  const hiddenPreviewCount = useMemo(() => {
+    if (!filterPreviewVideos) return 0;
+    return detectedVideos.length - visibleDetectedVideos.length;
+  }, [detectedVideos.length, visibleDetectedVideos.length, filterPreviewVideos]);
 
   const isYouTubeUrl = (urlStr?: string): boolean => {
     if (!urlStr) return false;
-    return /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)/i.test(urlStr);
+    return /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=|shorts\/)|youtu\.be\/)/i.test(urlStr);
+  };
+
+  const handleSelectYouTubeQuality = (cardKeyUrl: string, formatId: string) => {
+    setDetectedVideos(prev => prev.map(v => {
+      if (v.url !== cardKeyUrl || !v.qualities || v.qualities.length === 0) return v;
+      const chosen = v.qualities.find(q => q.formatId === formatId);
+      if (!chosen) return v;
+      const sizeSummary = chosen.sizeText ? `${chosen.label} • ${chosen.sizeText}` : chosen.label;
+      return {
+        ...v,
+        url: chosen.videoUrl,
+        audioUrl: chosen.hasAudio ? '' : (chosen.audioUrl || ''),
+        hasCombinedAudio: Boolean(chosen.hasAudio),
+        selectedQualityId: chosen.formatId,
+        type: `YOUTUBE [${chosen.label}]`,
+        size: sizeSummary,
+      };
+    }));
   };
 
   const handleExtractYouTube = async (targetUrl?: string) => {
     const rawTarget = (targetUrl || youtubeInput || url).trim();
     if (!rawTarget) return;
 
+    setYoutubeExtractError(null);
     setIsExtractingYoutube(true);
     try {
       const ipc = getIpcRenderer();
@@ -208,28 +312,42 @@ export const WebSnifferModal = ({
         }
       }
 
-      if (res && res.success && (res.videoUrl || res.combinedUrl)) {
-        const streamUrl = res.combinedUrl || res.videoUrl;
+      if (res && res.success && (res.videoUrl || res.combinedUrl || (Array.isArray(res.formats) && res.formats.length > 0))) {
+        const qualities: YouTubeQualityOption[] = Array.isArray(res.formats) ? res.formats : [];
+        const defaultQuality = qualities[0] || null;
+        const streamUrl = defaultQuality?.videoUrl || res.videoUrl || res.combinedUrl;
+        const resolvedAudioUrl = defaultQuality
+          ? (defaultQuality.hasAudio ? '' : (defaultQuality.audioUrl || ''))
+          : (res.hasCombinedAudio ? '' : (res.audioUrl || ''));
+        const hasCombinedAudio = defaultQuality ? Boolean(defaultQuality.hasAudio) : Boolean(res.hasCombinedAudio);
+        const label = defaultQuality?.label || res.formatQuality || 'HD';
+        const sizeLabel = defaultQuality?.sizeText ? `${label} • ${defaultQuality.sizeText}` : label;
+
         const newDetected: DetectedVideo = {
           url: streamUrl,
-          type: 'YOUTUBE_HD',
+          type: `YOUTUBE [${label}]`,
           timestamp: Date.now(),
-          size: res.formatQuality || 'HD Stream',
+          size: sizeLabel,
           title: res.title || 'YouTube Video',
-          audioUrl: res.audioUrl
+          audioUrl: resolvedAudioUrl,
+          hasCombinedAudio,
+          qualities,
+          selectedQualityId: defaultQuality?.formatId,
+          sourcePageUrl: rawTarget,
         };
+
         setDetectedVideos(prev => {
-          if (prev.some(v => v.url === streamUrl)) return prev;
-          return [newDetected, ...prev];
+          const filtered = prev.filter(v => v.url !== streamUrl && v.url !== rawTarget && v.sourcePageUrl !== rawTarget);
+          return [newDetected, ...filtered];
         });
         setShowSidebar(true);
-        setYoutubeInput('');
+        if (!targetUrl) setYoutubeInput('');
       } else {
-        alert(lang === 'id' ? 'Gagal mengekstrak video YouTube: ' + (res?.error || 'Tidak ada stream') : 'Failed to extract YouTube video.');
+        setYoutubeExtractError(res?.error || (lang === 'id' ? 'Tidak ada stream yang ditemukan.' : 'No stream found.'));
       }
     } catch (err: any) {
       console.error('Failed to extract YouTube stream:', err);
-      alert(lang === 'id' ? 'Gagal mengekstrak video YouTube.' : 'Failed to extract YouTube stream.');
+      setYoutubeExtractError(err?.message || (lang === 'id' ? 'Gagal mengekstrak video YouTube.' : 'Failed to extract YouTube stream.'));
     } finally {
       setIsExtractingYoutube(false);
     }
@@ -514,20 +632,76 @@ export const WebSnifferModal = ({
           setAdblockStats(stats);
         }
       };
+      const handleLibStatus = (_event: any, payload: any) => {
+        if (!payload) return;
+        if (payload.info) setAdblockLibInfo(payload.info);
+        if (payload.status) {
+          let message = '';
+          if (payload.status === 'checking') message = lang === 'id' ? 'Memeriksa pembaruan daftar filter...' : 'Checking filter list updates...';
+          else if (payload.status === 'updating') message = lang === 'id' ? 'Mengunduh & mengompilasi filter AdBlock terbaru...' : 'Downloading & compiling latest AdBlock filters...';
+          else if (payload.status === 'updated') message = lang === 'id' ? 'Library AdBlock berhasil diperbarui.' : 'AdBlock library updated successfully.';
+          else if (payload.status === 'up-to-date') message = lang === 'id' ? 'Library AdBlock sudah versi terbaru.' : 'AdBlock library is already up to date.';
+          else if (payload.status === 'error') message = payload.error || (lang === 'id' ? 'Gagal memperbarui library AdBlock.' : 'Failed to update AdBlock library.');
+          setAdblockLibStatus({ status: payload.status, message });
+        }
+      };
+
       ipc.on('adblock-stats-updated', handleStatsUpdate);
-      
-      // Fetch initial stats
+      ipc.on('adblock-library-status', handleLibStatus);
+
+      // Fetch initial stats and library info
       ipc.invoke('get-adblock-stats').then((stats: any) => {
         if (stats) {
           setAdblockStats(stats);
         }
       }).catch((e: any) => console.error('Failed to load adblock stats:', e));
 
+      ipc.invoke('get-adblock-library-info').then((info: any) => {
+        if (info) setAdblockLibInfo(info);
+      }).catch(() => {});
+
       return () => {
         ipc.off('adblock-stats-updated', handleStatsUpdate);
+        ipc.off('adblock-library-status', handleLibStatus);
       };
     }
-  }, [getIpcRenderer]);
+  }, [getIpcRenderer, lang]);
+
+  const handleCheckAdblockUpdate = async () => {
+    const ipc = getIpcRenderer();
+    if (!ipc) return;
+    setAdblockLibStatus({ status: 'checking', message: lang === 'id' ? 'Memeriksa pembaruan daftar filter...' : 'Checking for filter list updates...' });
+    try {
+      const res = await ipc.invoke('check-adblock-library-update');
+      if (res?.info) setAdblockLibInfo(res.info);
+      if (res?.updated) {
+        setAdblockLibStatus({ status: 'updated', message: lang === 'id' ? 'Library AdBlock berhasil diperbarui ke versi terbaru!' : 'AdBlock library updated to latest version!' });
+      } else if (res?.upToDate) {
+        setAdblockLibStatus({ status: 'up-to-date', message: lang === 'id' ? 'Library AdBlock sudah menggunakan versi terbaru.' : 'AdBlock library is already up to date.' });
+      } else if (res?.error) {
+        setAdblockLibStatus({ status: 'error', message: res.error });
+      }
+    } catch (e: any) {
+      setAdblockLibStatus({ status: 'error', message: e?.message || (lang === 'id' ? 'Gagal memeriksa pembaruan.' : 'Failed to check updates.') });
+    }
+  };
+
+  const handleForceAdblockUpdate = async () => {
+    const ipc = getIpcRenderer();
+    if (!ipc) return;
+    setAdblockLibStatus({ status: 'updating', message: lang === 'id' ? 'Mengunduh & memperbarui filter AdBlock...' : 'Downloading & updating AdBlock filters...' });
+    try {
+      const res = await ipc.invoke('update-adblock-library');
+      if (res?.info) setAdblockLibInfo(res.info);
+      if (res?.updated || res?.success) {
+        setAdblockLibStatus({ status: 'updated', message: lang === 'id' ? 'Library AdBlock berhasil diperbarui!' : 'AdBlock library updated successfully!' });
+      } else if (res?.error) {
+        setAdblockLibStatus({ status: 'error', message: res.error });
+      }
+    } catch (e: any) {
+      setAdblockLibStatus({ status: 'error', message: e?.message || (lang === 'id' ? 'Gagal memperbarui library.' : 'Failed to update library.') });
+    }
+  };
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -916,10 +1090,29 @@ ${renderFolder(null)}</DL><p>`;
         return;
       }
       setDetectedVideos(prev => {
-        if (prev.some(v => v.url === video.url)) return prev;
+        const existingIdx = prev.findIndex(v => v.url === video.url);
+        if (existingIdx !== -1) {
+          // Upgrade existing metadata if preview flag or sizeBytes/duration arrives later
+          const existing = prev[existingIdx];
+          if ((video.isPreview && !existing.isPreview) || (video.duration && !existing.duration) || (video.sizeBytes && !existing.sizeBytes)) {
+            const copy = [...prev];
+            copy[existingIdx] = {
+              ...existing,
+              isPreview: existing.isPreview || video.isPreview,
+              duration: existing.duration || video.duration,
+              sizeBytes: existing.sizeBytes || video.sizeBytes,
+            };
+            return copy;
+          }
+          return prev;
+        }
         return [video, ...prev];
       });
       
+      if (filterPreviewVideosRef.current && isMouseOverPreview(video)) {
+        return;
+      }
+
       const newVideoHistory = {
         id: `vh-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
         url: video.url,
@@ -1553,7 +1746,8 @@ ${renderFolder(null)}</DL><p>`;
       .filter(v => v.url && v.url.includes('.m3u8'))
       .map(v => ({ url: v.url, timestamp: v.timestamp }));
 
-    ipc.send('download-hls', video.url, defaultName, url, activeTabId, allDetectedM3u8s, video.audioUrl); // Pass current page url as referer, activeTabId, similar URLs, and audioUrl
+    const audioArg = video.hasCombinedAudio ? '__COMBINED__' : video.audioUrl;
+    ipc.send('download-hls', video.url, defaultName, url, activeTabId, allDetectedM3u8s, audioArg); // Pass current page url as referer, activeTabId, similar URLs, and audioUrl
   };
 
   const handleCancelDownload = (url: string) => {
@@ -3267,7 +3461,7 @@ ${renderFolder(null)}</DL><p>`;
             <div className="flex items-center justify-between h-14 px-4 bg-zinc-200/5 dark:bg-white/5 border-b border-black/10 dark:border-white/10 flex-none">
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-white flex items-center gap-2">
                 <ListVideo size={16} className="text-orange-500 dark:text-amber-500" />
-                {t('detectedVideosTitle', lang, { count: detectedVideos.length })}
+                {t('detectedVideosTitle', lang, { count: visibleDetectedVideos.length })}
               </h2>
               <div className="flex items-center gap-2">
                 <button 
@@ -3285,6 +3479,30 @@ ${renderFolder(null)}</DL><p>`;
                 </button>
               </div>
             </div>
+
+            {/* Filter Preview (Mouse Over) Bar */}
+            <div className="px-4 py-2 bg-black/5 dark:bg-white/[0.03] border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 flex-none">
+              <button
+                onClick={() => setFilterPreviewVideos(prev => !prev)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all border ${
+                  filterPreviewVideos
+                    ? 'bg-orange-500/15 dark:bg-amber-500/15 text-orange-600 dark:text-amber-400 border-orange-500/30 dark:border-amber-500/30'
+                    : 'bg-black/5 dark:bg-white/5 text-zinc-500 dark:text-zinc-400 border-black/10 dark:border-white/10 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+                title={lang === 'id' ? 'Sembunyikan video preview singkat saat mouse hover thumbnail' : 'Hide short thumbnail hover preview videos'}
+              >
+                {filterPreviewVideos ? <EyeOff size={12} /> : <Eye size={12} />}
+                <span>{lang === 'id' ? 'Filter Preview (Mouse Over)' : 'Preview Filter (Hover)'}</span>
+                <span className={`px-1 rounded text-[9px] font-bold uppercase ${filterPreviewVideos ? 'bg-orange-500 dark:bg-amber-500 text-black' : 'bg-zinc-500/20 text-zinc-500'}`}>
+                  {filterPreviewVideos ? 'ON' : 'OFF'}
+                </span>
+              </button>
+              {hiddenPreviewCount > 0 && (
+                <span className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
+                  {hiddenPreviewCount} {lang === 'id' ? 'disaring' : 'filtered'}
+                </span>
+              )}
+            </div>
             
             <div className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar min-h-0">
               {/* YouTube Stream Extraction Card */}
@@ -3292,7 +3510,7 @@ ${renderFolder(null)}</DL><p>`;
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-red-600 dark:text-red-400 flex items-center gap-1.5 uppercase tracking-wider">
                     <Play size={12} fill="currentColor" />
-                    {lang === 'id' ? 'YouTube Stream Extractor' : 'YouTube Stream Extractor'}
+                    {lang === 'id' ? 'YouTube Extractor (yt-dlp)' : 'YouTube Extractor (yt-dlp)'}
                   </span>
                   {isExtractingYoutube && (
                     <RefreshCw size={12} className="animate-spin text-red-500" />
@@ -3306,7 +3524,7 @@ ${renderFolder(null)}</DL><p>`;
                     className="w-full py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-lg text-xs font-bold transition-all shadow-md flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <Play size={13} fill="currentColor" />
-                    <span>{isExtractingYoutube ? (lang === 'id' ? 'Mengekstrak YouTube...' : 'Extracting YouTube...') : (lang === 'id' ? 'Ambil Stream YouTube Halaman Ini' : 'Extract YouTube Stream from Page')}</span>
+                    <span>{isExtractingYoutube ? (lang === 'id' ? 'Mengambil Resolusi...' : 'Extracting Resolutions...') : (lang === 'id' ? 'Ambil Stream & Resolusi YouTube' : 'Extract YouTube Resolutions')}</span>
                   </button>
                 )}
 
@@ -3329,19 +3547,29 @@ ${renderFolder(null)}</DL><p>`;
                     {lang === 'id' ? 'Ambil' : 'Extract'}
                   </button>
                 </div>
+
+                {youtubeExtractError && (
+                  <div className="text-[10px] text-red-500 bg-red-500/10 border border-red-500/20 rounded-lg px-2 py-1">
+                    {youtubeExtractError}
+                  </div>
+                )}
               </div>
 
-              {detectedVideos.length === 0 ? (
+              {visibleDetectedVideos.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-zinc-700 dark:text-zinc-300 gap-4 opacity-50 py-8">
                   <Search size={48} strokeWidth={1} />
                   <p className="text-xs font-mono uppercase tracking-widest text-center px-4">
-                    {isSniffing ? (lang === 'id' ? 'Memantau jaringan...' : 'Monitoring network...') : (lang === 'id' ? 'Mulai jelajahi untuk menangkap video' : 'Browse to capture video streams')}
+                    {hiddenPreviewCount > 0
+                      ? (lang === 'id' ? `${hiddenPreviewCount} video preview mouse-over disembunyikan oleh filter` : `${hiddenPreviewCount} hover preview videos hidden by filter`)
+                      : isSniffing
+                      ? (lang === 'id' ? 'Memantau jaringan...' : 'Monitoring network...')
+                      : (lang === 'id' ? 'Mulai jelajahi untuk menangkap video' : 'Browse to capture video streams')}
                   </p>
                 </div>
               ) : (
-                detectedVideos.map((video, idx) => (
+                visibleDetectedVideos.map((video, idx) => (
                   <div 
-                    key={idx}
+                    key={`${video.sourcePageUrl || video.url}-${idx}`}
                     className="group bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/5 hover:border-orange-500/30 dark:hover:border-amber-500/30 dark:border-amber-500/30 rounded-xl p-3 transition-all duration-300 flex flex-col gap-2"
                   >
                     <div className="flex items-center gap-2 flex-wrap">
@@ -3351,6 +3579,11 @@ ${renderFolder(null)}</DL><p>`;
                       {video.size && (
                         <span className="px-1.5 py-0.5 bg-blue-500/20 text-blue-400 text-[9px] font-bold rounded uppercase">
                           {video.size}
+                        </span>
+                      )}
+                      {isMouseOverPreview(video) && (
+                        <span className="px-1.5 py-0.5 bg-zinc-500/20 text-zinc-400 text-[9px] font-bold rounded uppercase">
+                          PREVIEW
                         </span>
                       )}
                       <span className="text-[9px] text-zinc-500 font-mono ml-auto">
@@ -3371,6 +3604,46 @@ ${renderFolder(null)}</DL><p>`;
                         </span>
                       )}
                     </div>
+
+                    {/* Multi-Resolution Selector for YouTube yt-dlp streams */}
+                    {video.qualities && video.qualities.length > 0 && (
+                      <div className="flex flex-col gap-1.5 bg-black/5 dark:bg-black/30 p-2 rounded-lg border border-black/10 dark:border-white/10">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                            {lang === 'id' ? 'Resolusi Video' : 'Video Resolution'}
+                          </label>
+                          <span className="text-[10px] font-mono text-emerald-500 font-semibold">
+                            {video.qualities.length} {lang === 'id' ? 'opsi' : 'options'}
+                          </span>
+                        </div>
+                        <select
+                          value={video.selectedQualityId || video.qualities[0].formatId}
+                          onChange={(e) => handleSelectYouTubeQuality(video.url, e.target.value)}
+                          className="w-full bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-900 dark:text-white px-2.5 py-1.5 rounded-lg border border-black/15 dark:border-white/15 focus:outline-none focus:border-orange-500 dark:focus:border-amber-500"
+                        >
+                          {video.qualities.map((q) => (
+                            <option key={q.formatId} value={q.formatId}>
+                              {q.label}
+                              {q.ext ? ` • ${q.ext.toUpperCase()}` : ''}
+                              {q.sizeText ? ` • ${q.sizeText}` : ''}
+                              {q.hasAudio ? ' (Video+Audio)' : ' (HD + Audio)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {/* Quick Extract trigger for auto-detected YouTube watch URL */}
+                    {(!video.qualities || video.qualities.length === 0) && isYouTubeUrl(video.url) && (
+                      <button
+                        onClick={() => handleExtractYouTube(video.url)}
+                        disabled={isExtractingYoutube}
+                        className="w-full py-1.5 bg-red-600/90 hover:bg-red-500 text-white rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <RefreshCw size={12} className={isExtractingYoutube ? 'animate-spin' : ''} />
+                        <span>{isExtractingYoutube ? (lang === 'id' ? 'Mengambil Resolusi...' : 'Loading Resolutions...') : (lang === 'id' ? 'Pilih Resolusi (yt-dlp)' : 'Choose Resolution (yt-dlp)')}</span>
+                      </button>
+                    )}
                     
                     <div className="flex gap-2 mt-1">
                       <button 
@@ -3381,7 +3654,7 @@ ${renderFolder(null)}</DL><p>`;
                         {copiedUrl === video.url ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
                       </button>
                       <button 
-                        onClick={() => onPlay(video.url, url, video.title || pageTitle, video.audioUrl)}
+                        onClick={() => onPlay(video.url, url, video.title || pageTitle, video.hasCombinedAudio ? undefined : video.audioUrl)}
                         className="flex-1 py-1.5 bg-orange-500/20 dark:bg-amber-500/20 hover:bg-orange-500/30 dark:hover:bg-amber-500/30 text-orange-600 dark:text-amber-500 rounded-lg transition-all flex justify-center items-center"
                         title={t('directPlay', lang)}
                       >
@@ -3689,6 +3962,64 @@ ${renderFolder(null)}</DL><p>`;
                   <div className="text-4xl font-black text-zinc-900 dark:text-white mt-2">
                     {adblockStats.total}
                   </div>
+                </div>
+              </div>
+
+              {/* AdBlock Library Update Card */}
+              <div className="bg-white dark:bg-zinc-900/50 p-4 rounded-2xl border border-black/10 dark:border-white/5 shadow-sm flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-zinc-500 uppercase tracking-wider">
+                      {lang === 'id' ? 'Library Filter AdBlock' : 'AdBlock Filter Library'}
+                    </div>
+                    <div className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-1 flex flex-col gap-0.5">
+                      <span>
+                        {adblockLibInfo
+                          ? `${adblockLibInfo.filterListsCount} ${lang === 'id' ? 'daftar filter aktif' : 'active filter lists'}${adblockLibInfo.sizeBytes > 0 ? ` • ${(adblockLibInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`
+                          : (lang === 'id' ? 'Memuat info library...' : 'Loading library info...')}
+                      </span>
+                      <span className="text-[10px] text-zinc-400 font-mono">
+                        {lang === 'id' ? 'Terakhir diperbarui:' : 'Last updated:'}{' '}
+                        {adblockLibInfo?.lastUpdated
+                          ? new Date(adblockLibInfo.lastUpdated).toLocaleString()
+                          : (lang === 'id' ? 'Belum tercache' : 'Not cached yet')}
+                      </span>
+                    </div>
+                  </div>
+                  {(adblockLibStatus.status === 'checking' || adblockLibStatus.status === 'updating' || adblockLibInfo?.isUpdating) && (
+                    <RefreshCw size={14} className="animate-spin text-emerald-500 shrink-0 mt-0.5" />
+                  )}
+                </div>
+
+                {adblockLibStatus.message && (
+                  <div className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg border ${
+                    adblockLibStatus.status === 'error'
+                      ? 'bg-red-500/10 text-red-500 border-red-500/20'
+                      : adblockLibStatus.status === 'updated' || adblockLibStatus.status === 'up-to-date'
+                      ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                      : 'bg-blue-500/10 text-blue-400 border-blue-500/20'
+                  }`}>
+                    {adblockLibStatus.message}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleCheckAdblockUpdate}
+                    disabled={adblockLibStatus.status === 'checking' || adblockLibStatus.status === 'updating' || Boolean(adblockLibInfo?.isUpdating)}
+                    className="flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 text-zinc-800 dark:text-zinc-200 transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    <Search size={12} />
+                    <span>{lang === 'id' ? 'Cek Pembaruan' : 'Check Updates'}</span>
+                  </button>
+                  <button
+                    onClick={handleForceAdblockUpdate}
+                    disabled={adblockLibStatus.status === 'checking' || adblockLibStatus.status === 'updating' || Boolean(adblockLibInfo?.isUpdating)}
+                    className="flex-1 py-2 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 shadow-sm"
+                  >
+                    <RefreshCw size={12} className={(adblockLibStatus.status === 'updating' || adblockLibInfo?.isUpdating) ? 'animate-spin' : ''} />
+                    <span>{lang === 'id' ? 'Update Library' : 'Update Library'}</span>
+                  </button>
                 </div>
               </div>
 

@@ -937,6 +937,29 @@ export const SettingsModal = ({
               <div className="space-y-3">
                 <div className="flex justify-between items-center">
                   <label className="text-zinc-700 dark:text-zinc-300 text-[10px] uppercase font-bold tracking-[0.2em] flex items-center gap-2">
+                    <Layers size={12} className="text-orange-600/50 dark:text-amber-500/50" /> {t('micaTabbedSetting', lang)}
+                  </label>
+                </div>
+                <label className="flex items-center justify-between p-3 rounded-xl bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/5 cursor-pointer hover:bg-black/10 dark:hover:bg-white/10 transition-colors">
+                  <div className="flex flex-col pr-4">
+                    <span className="text-sm font-bold text-zinc-800 dark:text-zinc-200">{t('micaTabbedStatus', lang)}</span>
+                    <span className="text-[10px] text-zinc-500">{t('micaTabbedDesc', lang)}</span>
+                  </div>
+                  <div className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input 
+                      type="checkbox" 
+                      className="sr-only peer" 
+                      checked={appearanceSettings.micaTabbedEnabled !== false}
+                      onChange={e => onAppearanceSettingsChange({...appearanceSettings, micaTabbedEnabled: e.target.checked})}
+                    />
+                    <div className="w-9 h-5 bg-zinc-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-gray-600 peer-checked:bg-orange-500 dark:peer-checked:bg-amber-500"></div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex justify-between items-center">
+                  <label className="text-zinc-700 dark:text-zinc-300 text-[10px] uppercase font-bold tracking-[0.2em] flex items-center gap-2">
                     <Repeat size={12} className="text-orange-600/50 dark:text-amber-500/50" /> {t('showLoopsOnHome', lang)}
                   </label>
                 </div>

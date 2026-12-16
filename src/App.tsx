@@ -418,7 +418,7 @@ export default function App() {
   const [is360Mode, setIs360Mode] = useState(false);
   const [projectionMode, setProjectionMode] = useState('Equirectangular');
   const [stereoMode, setStereoMode] = useState('2D');
-  const [appearanceSettings, setAppearanceSettings] = useState<AppearanceSettings>({ blur: 10, transparency: 0.5, themeMode: 'auto' });
+  const [appearanceSettings, setAppearanceSettings] = useState<AppearanceSettings>({ blur: 10, transparency: 0.5, themeMode: 'auto', micaTabbedEnabled: true });
 
   // Theme management effect
   useEffect(() => {
@@ -1494,6 +1494,21 @@ export default function App() {
       normalizeGain: player.normalizeGain
     });
   }, [isSettingsLoaded, player.volume, player.isMuted, player.isAudioNormalized, playlist.playlistViewMode, playlist.isShuffle, playlist.repeatMode, subtitles.subSettings, player.playbackRate, isEnhance, isSuperRes, isAmbientMode, isFrameInterpolation, interpolationEngine, interpolationMode, mpvSettings, appearanceSettings, videoSettings, preferenceSettings, player.audioBoost, player.eqGains, player.audioDelay, player.isSwapChannels, player.normalizeThreshold, player.normalizeGain]);
+
+  // Sync Windows 11 Mica Tabbed setting with Electron
+  useEffect(() => {
+    if (!isSettingsLoaded) return;
+    try {
+      if ((window as any).require) {
+        const { ipcRenderer } = (window as any).require('electron');
+        if (ipcRenderer) {
+          ipcRenderer.send('set-mica-tabbed-enabled', appearanceSettings.micaTabbedEnabled !== false);
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to send mica tabbed setting to Electron:', e);
+    }
+  }, [isSettingsLoaded, appearanceSettings.micaTabbedEnabled]);
 
   // Sync language with Electron
   useEffect(() => {
@@ -4379,8 +4394,11 @@ export default function App() {
     filter: videoFilterStyle
   };
 
+  const isMicaTabbedEnabled = appearanceSettings.micaTabbedEnabled !== false;
+  const isEmptyStateVisible = !player.videoSrc || !showPlayer;
+
   return (
-    <div className="flex flex-col w-screen h-screen bg-transparent overflow-hidden">
+    <div className={`flex flex-col w-screen h-screen overflow-hidden transition-colors duration-300 ${!isMicaTabbedEnabled && (isEmptyStateVisible || showWebSniffer) ? 'bg-white dark:bg-black' : 'bg-transparent'}`}>
       {!showWebSniffer && <TitleBar isSnifferOpen={false} />}
       <div className={`flex-1 flex flex-row min-h-0 overflow-hidden relative ${player.isFullscreen ? '' : 'p-2 gap-2'}`}>
         <div 
@@ -4706,6 +4724,7 @@ export default function App() {
           activeDownloadsCount={activeDownloadsCount}
           completedDownloadsCount={completedDownloadsCount}
           preferenceSettings={preferenceSettings}
+          appearanceSettings={appearanceSettings}
         />
       )}
 

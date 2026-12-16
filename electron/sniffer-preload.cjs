@@ -589,7 +589,60 @@ window.addEventListener('DOMContentLoaded', () => {
   // 9.5. ADVANCED COMPREHENSIVE STREAM SNIFFER (Spankbang, Pornhub, xHamster, HLS, Blob, etc.)
   const detectedMediaUrls = new Set();
 
-  function reportDetectedStream(url, type, title, size) {
+  function isPreviewUrlPattern(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    const lower = rawUrl.toLowerCase();
+    return /(preview|mediabook|mouseover|hover[_-]?video|thumb(nail)?s?[_\/-]|videopreview|video_preview|sb-preview|moving_thumb|storyboard|sprite|teaser|trailer|promo|sample|snippet|_preview|-preview|\/preview\/|\/previews\/|\/thumbs\/|\/thumb\/|320x180|240x135|160x90|_prev\.|_t\.mp4|_p\.mp4)/i.test(lower);
+  }
+
+  function isPreviewVideoElement(video) {
+    try {
+      if (!video || typeof video.getAttribute !== 'function') return false;
+      if (video.hasAttribute('data-mediabook')) return true;
+
+      const attrStr = [
+        video.className || '',
+        video.id || '',
+        video.getAttribute('data-role') || '',
+        video.getAttribute('data-type') || '',
+        video.getAttribute('aria-label') || ''
+      ].join(' ').toLowerCase();
+
+      if (/(preview|mediabook|thumb|hover|mouseover|teaser|trailer|moving|gif|tile|card-video)/i.test(attrStr)) {
+        return true;
+      }
+
+      // Check immediate ancestors (up to 4 levels) for thumbnail/preview cards or <a> links without player controls
+      let parent = video.parentElement;
+      for (let i = 0; i < 4 && parent; i++) {
+        const pClass = ((parent.className && typeof parent.className === 'string' ? parent.className : '') + ' ' + (parent.id || '')).toLowerCase();
+        if (/(thumb|preview|mediabook|moving-thumbnail|video-card|videocard|hover-video|teaser|grid-item)/i.test(pClass)) {
+          return true;
+        }
+        if (parent.tagName === 'A' && !video.controls) {
+          return true;
+        }
+        parent = parent.parentElement;
+      }
+
+      // Short duration (<= 25s) on a muted looping element without controls
+      if (typeof video.duration === 'number' && !isNaN(video.duration) && video.duration > 0 && video.duration <= 25) {
+        if ((video.muted || !video.controls) && video.loop) return true;
+        if (video.duration <= 15 && !video.controls) return true;
+      }
+
+      // Small rendered thumbnail video box
+      if (typeof video.getBoundingClientRect === 'function') {
+        const rect = video.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.width <= 360 && rect.height <= 230 && !video.controls) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function reportDetectedStream(url, type, title, size, meta) {
     if (!url || typeof url !== 'string') return;
     const cleanUrl = url.trim();
     if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) return;
@@ -605,6 +658,8 @@ window.addEventListener('DOMContentLoaded', () => {
     const isVideoFile = cleanUrl.match(/\.(mp4|m3u8|mpd|webm|ts|m4s)(\?|$)/i);
     if (!isVideoFile && !cleanUrl.includes('/m3u8/') && !cleanUrl.includes('/dash/')) return;
     
+    const isPreview = Boolean((meta && meta.isPreview) || isPreviewUrlPattern(cleanUrl));
+
     detectedMediaUrls.add(cleanUrl);
     const resolvedTitle = (title || document.title || 'Video Stream').trim();
     ipcRenderer.send('video-detected', {
@@ -612,7 +667,9 @@ window.addEventListener('DOMContentLoaded', () => {
       type: type || 'STREAM VIDEO',
       timestamp: Date.now(),
       title: resolvedTitle,
-      size: size
+      size: size,
+      isPreview: isPreview,
+      duration: meta && typeof meta.duration === 'number' ? meta.duration : undefined
     });
   }
 
@@ -620,7 +677,10 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('message', (event) => {
     try {
       if (event.data && event.data.type === 'NIGHTHUB_SNIFFED_STREAM' && event.data.url) {
-        reportDetectedStream(event.data.url, event.data.streamType, event.data.title, event.data.size);
+        reportDetectedStream(event.data.url, event.data.streamType, event.data.title, event.data.size, {
+          isPreview: event.data.isPreview,
+          duration: event.data.duration
+        });
       }
     } catch (e) {}
   });
@@ -631,14 +691,56 @@ window.addEventListener('DOMContentLoaded', () => {
       if (window.__nighthub_stream_injected) return;
       window.__nighthub_stream_injected = true;
 
-      function notifyStream(url, type, quality) {
+      function isLikelyPreviewUrl(u) {
+        if (!u || typeof u !== 'string') return false;
+        return /(preview|mediabook|mouseover|hover[_-]?video|thumb(nail)?s?[_\\/-]|videopreview|video_preview|sb-preview|moving_thumb|storyboard|sprite|teaser|trailer|promo|sample|snippet|_preview|-preview|\\/preview\\/|\\/previews\\/|\\/thumbs\\/|\\/thumb\\/|320x180|240x135|160x90|_prev\\.|_t\\.mp4|_p\\.mp4)/i.test(u);
+      }
+
+      function isLikelyPreviewElement(el) {
+        try {
+          if (!el || typeof el.getAttribute !== 'function') return false;
+          if (el.hasAttribute('data-mediabook')) return true;
+          const attrStr = [
+            el.className || '',
+            el.id || '',
+            el.getAttribute('data-role') || '',
+            el.getAttribute('data-type') || '',
+            el.getAttribute('aria-label') || ''
+          ].join(' ').toLowerCase();
+          if (/(preview|mediabook|thumb|hover|mouseover|teaser|trailer|moving|gif|tile|card-video)/i.test(attrStr)) return true;
+
+          let parent = el.parentElement;
+          for (let i = 0; i < 4 && parent; i++) {
+            const pClass = ((parent.className && typeof parent.className === 'string' ? parent.className : '') + ' ' + (parent.id || '')).toLowerCase();
+            if (/(thumb|preview|mediabook|moving-thumbnail|video-card|videocard|hover-video|teaser|grid-item)/i.test(pClass)) return true;
+            if (parent.tagName === 'A' && !el.controls) return true;
+            parent = parent.parentElement;
+          }
+
+          if (typeof el.duration === 'number' && !isNaN(el.duration) && el.duration > 0 && el.duration <= 25) {
+            if ((el.muted || !el.controls) && el.loop) return true;
+            if (el.duration <= 15 && !el.controls) return true;
+          }
+
+          if (typeof el.getBoundingClientRect === 'function') {
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0 && rect.width <= 360 && rect.height <= 230 && !el.controls) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+
+      function notifyStream(url, type, quality, meta) {
         if (!url || typeof url !== 'string' || url.startsWith('blob:')) return;
         try {
+          const isPrev = Boolean((meta && meta.isPreview) || isLikelyPreviewUrl(url));
           window.postMessage({
             type: 'NIGHTHUB_SNIFFED_STREAM',
             url: url,
             streamType: (type || 'DIRECT VIDEO') + (quality ? ' [' + quality + ']' : ''),
-            title: document.title || 'Video Stream'
+            title: document.title || 'Video Stream',
+            isPreview: isPrev,
+            duration: meta && typeof meta.duration === 'number' ? meta.duration : undefined
           }, '*');
         } catch (e) {}
       }
@@ -678,10 +780,11 @@ window.addEventListener('DOMContentLoaded', () => {
         try {
           if (window.stream_data && typeof window.stream_data === 'object') {
             for (const [key, val] of Object.entries(window.stream_data)) {
+              const isPrevKey = /preview|thumb|cover|teaser/i.test(key);
               if (Array.isArray(val) && val[0]) {
-                notifyStream(val[0], key.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', key);
+                notifyStream(val[0], key.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', key, { isPreview: isPrevKey });
               } else if (typeof val === 'string' && val.startsWith('http')) {
-                notifyStream(val, key.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', key);
+                notifyStream(val, key.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', key, { isPreview: isPrevKey });
               }
             }
           }
@@ -742,15 +845,22 @@ window.addEventListener('DOMContentLoaded', () => {
         try {
           document.querySelectorAll('video').forEach(video => {
             let src = video.currentSrc || video.src;
+            let fromMediabook = false;
             if (!src) {
               const source = video.querySelector('source');
               if (source) src = source.src;
             }
             if (!src) {
-              src = video.getAttribute('data-src') || video.getAttribute('data-mediabook');
+              src = video.getAttribute('data-src');
+              if (!src) {
+                src = video.getAttribute('data-mediabook');
+                if (src) fromMediabook = true;
+              }
             }
             if (src && typeof src === 'string' && src.startsWith('http')) {
-              notifyStream(src, 'HTML5 VIDEO', '');
+              const isPrev = fromMediabook || isLikelyPreviewElement(video);
+              const dur = (typeof video.duration === 'number' && !isNaN(video.duration)) ? video.duration : undefined;
+              notifyStream(src, 'HTML5 VIDEO', '', { isPreview: isPrev, duration: dur });
             }
           });
         } catch (e) {}
@@ -767,7 +877,9 @@ window.addEventListener('DOMContentLoaded', () => {
               if (source) src = source.src;
             }
             if (src && typeof src === 'string' && src.startsWith('http')) {
-              notifyStream(src, 'HTML5 VIDEO', '');
+              const isPrev = isLikelyPreviewElement(this);
+              const dur = (typeof this.duration === 'number' && !isNaN(this.duration)) ? this.duration : undefined;
+              notifyStream(src, 'HTML5 VIDEO', '', { isPreview: isPrev, duration: dur });
             }
           } catch (e) {}
           return origPlay.apply(this, args);
@@ -782,7 +894,9 @@ window.addEventListener('DOMContentLoaded', () => {
               if (source) src = source.src;
             }
             if (src && typeof src === 'string' && src.startsWith('http')) {
-              notifyStream(src, 'HTML5 VIDEO', '');
+              const isPrev = isLikelyPreviewElement(this);
+              const dur = (typeof this.duration === 'number' && !isNaN(this.duration)) ? this.duration : undefined;
+              notifyStream(src, 'HTML5 VIDEO', '', { isPreview: isPrev, duration: dur });
             }
           } catch (e) {}
           return origLoad.apply(this, args);
@@ -808,7 +922,8 @@ window.addEventListener('DOMContentLoaded', () => {
                     for (const [k, v] of Object.entries(data)) {
                       const streamUrl = Array.isArray(v) ? v[0] : v;
                       if (typeof streamUrl === 'string' && streamUrl.startsWith('http')) {
-                        notifyStream(streamUrl, k.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', k);
+                        const isPrevKey = /preview|thumb|cover|teaser/i.test(k);
+                        notifyStream(streamUrl, k.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', k, { isPreview: isPrevKey });
                       }
                     }
                   }
@@ -841,7 +956,8 @@ window.addEventListener('DOMContentLoaded', () => {
                         for (const [k, v] of Object.entries(data)) {
                           const streamUrl = Array.isArray(v) ? v[0] : v;
                           if (typeof streamUrl === 'string' && streamUrl.startsWith('http')) {
-                            notifyStream(streamUrl, k.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', k);
+                            const isPrevKey = /preview|thumb|cover|teaser/i.test(k);
+                            notifyStream(streamUrl, k.includes('m3u8') ? 'HLS STREAM' : 'DIRECT VIDEO', k, { isPreview: isPrevKey });
                           }
                         }
                       }
@@ -879,15 +995,22 @@ window.addEventListener('DOMContentLoaded', () => {
       const videos = document.querySelectorAll('video');
       videos.forEach((video) => {
         let src = video.currentSrc || video.src;
+        let fromMediabook = false;
         if (!src) {
           const source = video.querySelector('source');
           if (source) src = source.src;
         }
         if (!src) {
-          src = video.getAttribute('data-src') || video.getAttribute('data-mediabook');
+          src = video.getAttribute('data-src');
+          if (!src) {
+            src = video.getAttribute('data-mediabook');
+            if (src) fromMediabook = true;
+          }
         }
         if (src && src.startsWith('http')) {
-          reportDetectedStream(src, 'HTML5 VIDEO', document.title, undefined);
+          const isPrev = fromMediabook || isPreviewVideoElement(video);
+          const dur = (typeof video.duration === 'number' && !isNaN(video.duration)) ? video.duration : undefined;
+          reportDetectedStream(src, 'HTML5 VIDEO', document.title, undefined, { isPreview: isPrev, duration: dur });
         }
       });
     } catch (e) {}

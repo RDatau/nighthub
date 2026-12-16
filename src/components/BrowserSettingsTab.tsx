@@ -110,6 +110,21 @@ export const BrowserSettingsTab = ({
   const [dbNotification, setDbNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const csvFileInputRef = useRef<HTMLInputElement>(null);
 
+  // AdBlock Library States
+  const [adblockLibInfo, setAdblockLibInfo] = useState<{
+    exists: boolean;
+    lastUpdated: number | null;
+    sizeBytes: number;
+    filterListsCount: number;
+    isUpdating: boolean;
+    engineLoaded: boolean;
+    isFresh: boolean;
+  } | null>(null);
+  const [adblockLibStatus, setAdblockLibStatus] = useState<{
+    status: 'idle' | 'checking' | 'updating' | 'updated' | 'up-to-date' | 'error' | 'cancelled';
+    message?: string;
+  }>({ status: 'idle' });
+
   useEffect(() => {
     const ipc = getIpcRenderer();
     if (ipc) {
@@ -122,13 +137,72 @@ export const BrowserSettingsTab = ({
         setAcrylicEnabled(isEnabled);
         setPendingAcrylicVal(isEnabled);
       });
+
+      ipc.invoke('get-adblock-library-info').then((info: any) => {
+        if (info) setAdblockLibInfo(info);
+      }).catch(() => {});
+
+      const handleLibStatus = (_event: any, payload: any) => {
+        if (!payload) return;
+        if (payload.info) setAdblockLibInfo(payload.info);
+        if (payload.status) {
+          let message = '';
+          if (payload.status === 'checking') message = lang === 'id' ? 'Memeriksa pembaruan daftar filter...' : 'Checking filter list updates...';
+          else if (payload.status === 'updating') message = lang === 'id' ? 'Mengunduh & mengompilasi filter AdBlock terbaru...' : 'Downloading & compiling latest AdBlock filters...';
+          else if (payload.status === 'updated') message = lang === 'id' ? 'Library AdBlock berhasil diperbarui.' : 'AdBlock library updated successfully.';
+          else if (payload.status === 'up-to-date') message = lang === 'id' ? 'Library AdBlock sudah versi terbaru.' : 'AdBlock library is already up to date.';
+          else if (payload.status === 'error') message = payload.error || (lang === 'id' ? 'Gagal memperbarui library AdBlock.' : 'Failed to update AdBlock library.');
+          setAdblockLibStatus({ status: payload.status, message });
+        }
+      };
+
+      ipc.on('adblock-library-status', handleLibStatus);
+      return () => {
+        ipc.off('adblock-library-status', handleLibStatus);
+      };
     } else {
       const saved = localStorage.getItem('snifferAcrylicEnabled');
       const isEnabled = saved !== 'false';
       setAcrylicEnabled(isEnabled);
       setPendingAcrylicVal(isEnabled);
     }
-  }, [getIpcRenderer]);
+  }, [getIpcRenderer, lang]);
+
+  const handleCheckAdblockUpdate = async () => {
+    const ipc = getIpcRenderer();
+    if (!ipc) return;
+    setAdblockLibStatus({ status: 'checking', message: lang === 'id' ? 'Memeriksa pembaruan daftar filter...' : 'Checking for filter list updates...' });
+    try {
+      const res = await ipc.invoke('check-adblock-library-update');
+      if (res?.info) setAdblockLibInfo(res.info);
+      if (res?.updated) {
+        setAdblockLibStatus({ status: 'updated', message: lang === 'id' ? 'Library AdBlock berhasil diperbarui ke versi terbaru!' : 'AdBlock library updated to latest version!' });
+      } else if (res?.upToDate) {
+        setAdblockLibStatus({ status: 'up-to-date', message: lang === 'id' ? 'Library AdBlock sudah menggunakan versi terbaru.' : 'AdBlock library is already up to date.' });
+      } else if (res?.error) {
+        setAdblockLibStatus({ status: 'error', message: res.error });
+      }
+    } catch (e: any) {
+      setAdblockLibStatus({ status: 'error', message: e?.message || (lang === 'id' ? 'Gagal memeriksa pembaruan.' : 'Failed to check updates.') });
+    }
+  };
+
+  const handleForceAdblockUpdate = async () => {
+    const ipc = getIpcRenderer();
+    if (!ipc) return;
+    setAdblockLibStatus({ status: 'updating', message: lang === 'id' ? 'Mengunduh & memperbarui filter AdBlock...' : 'Downloading & updating AdBlock filters...' });
+    try {
+      const res = await ipc.invoke('update-adblock-library');
+      if (res?.info) setAdblockLibInfo(res.info);
+      if (res?.updated || res?.success) {
+        setAdblockLibStatus({ status: 'updated', message: lang === 'id' ? 'Library AdBlock berhasil diperbarui!' : 'AdBlock library updated successfully!' });
+      } else if (res?.error) {
+        setAdblockLibStatus({ status: 'error', message: res.error });
+      }
+    } catch (e: any) {
+      setAdblockLibStatus({ status: 'error', message: e?.message || (lang === 'id' ? 'Gagal memperbarui library.' : 'Failed to update library.') });
+    }
+  };
 
   const handleToggleAcrylic = (checked: boolean) => {
     setPendingAcrylicVal(checked);
@@ -1211,6 +1285,51 @@ export const BrowserSettingsTab = ({
                   <span className="text-sm font-bold text-emerald-500">{adblockStats.total}</span>
                 </div>
               )}
+
+              {/* AdBlock Library Update Controls */}
+              <div className="bg-zinc-50 dark:bg-black/30 border border-zinc-200 dark:border-white/10 rounded-xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div>
+                    <div className="text-xs font-bold text-zinc-800 dark:text-zinc-200">
+                      {lang === 'id' ? 'Library Filter AdBlock (Ghostery / EasyList / uBlock)' : 'AdBlock Filter Library (Ghostery / EasyList / uBlock)'}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-0.5">
+                      {adblockLibInfo
+                        ? `${adblockLibInfo.filterListsCount} ${lang === 'id' ? 'daftar filter' : 'filter lists'}${adblockLibInfo.sizeBytes > 0 ? ` • ${(adblockLibInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : ''} • ${lang === 'id' ? 'Terakhir diperbarui:' : 'Updated:'} ${adblockLibInfo.lastUpdated ? new Date(adblockLibInfo.lastUpdated).toLocaleString() : (lang === 'id' ? 'Belum tercache' : 'Not cached')}`
+                        : (lang === 'id' ? 'Memuat informasi library filter AdBlock...' : 'Loading AdBlock filter library info...')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleCheckAdblockUpdate}
+                      disabled={adblockLibStatus.status === 'checking' || adblockLibStatus.status === 'updating' || Boolean(adblockLibInfo?.isUpdating)}
+                      className="px-3 py-1.5 bg-zinc-200 dark:bg-white/10 hover:bg-zinc-300 dark:hover:bg-white/20 text-zinc-800 dark:text-white text-xs font-bold rounded-lg transition-all disabled:opacity-50 flex items-center gap-1.5"
+                    >
+                      <Search size={12} />
+                      <span>{lang === 'id' ? 'Cek Pembaruan' : 'Check Updates'}</span>
+                    </button>
+                    <button
+                      onClick={handleForceAdblockUpdate}
+                      disabled={adblockLibStatus.status === 'checking' || adblockLibStatus.status === 'updating' || Boolean(adblockLibInfo?.isUpdating)}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition-all disabled:opacity-50 flex items-center gap-1.5 shadow-sm"
+                    >
+                      <RefreshCw size={12} className={(adblockLibStatus.status === 'updating' || adblockLibInfo?.isUpdating) ? 'animate-spin' : ''} />
+                      <span>{lang === 'id' ? 'Update Library AdBlock' : 'Update AdBlock Library'}</span>
+                    </button>
+                  </div>
+                </div>
+                {adblockLibStatus.message && (
+                  <div className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg border ${
+                    adblockLibStatus.status === 'error'
+                      ? 'bg-red-500/10 text-red-500 border-red-500/20'
+                      : adblockLibStatus.status === 'updated' || adblockLibStatus.status === 'up-to-date'
+                      ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                      : 'bg-blue-500/10 text-blue-400 border-blue-500/20'
+                  }`}>
+                    {adblockLibStatus.message}
+                  </div>
+                )}
+              </div>
 
               <hr className="border-zinc-200 dark:border-white/5" />
 

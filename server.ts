@@ -1,6 +1,8 @@
 import express from "express";
 import path from "path";
+import fs from "fs";
 import http from "http";
+import { execFile } from "child_process";
 import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Modality, LiveServerMessage } from "@google/genai";
@@ -669,7 +671,84 @@ ATURAN PERILAKU & UNCENSORED MODE (ROLEPLAY AMAN & BEBAS):
   }
 });
 
-// API Endpoint to resolve YouTube links to direct stream URLs
+function formatBytesHumanServer(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function findServerYtDlpExecutable(): string {
+  const names = process.platform === "win32" ? ["yt-dlp.exe", "yt-dlp"] : ["yt-dlp"];
+  const resourcesPath = (process as any).resourcesPath || "";
+  const dirs = [
+    path.join(process.cwd(), "bin"),
+    resourcesPath ? path.join(resourcesPath, "bin") : "",
+  ];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return "yt-dlp";
+}
+
+function runServerYtDlp(args: string[], timeoutMs = 45000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const ytDlpPath = findServerYtDlpExecutable();
+    const isExe = ytDlpPath.toLowerCase().endsWith(".exe");
+    const attempts: Array<{ cmd: string; cmdArgs: string[] }> = [];
+
+    if (isExe || ytDlpPath === "yt-dlp") {
+      attempts.push({ cmd: ytDlpPath, cmdArgs: args });
+    } else {
+      if (process.platform === "win32") {
+        attempts.push({ cmd: "python", cmdArgs: [ytDlpPath, ...args] });
+        attempts.push({ cmd: "py", cmdArgs: ["-3", ytDlpPath, ...args] });
+        attempts.push({ cmd: "python3", cmdArgs: [ytDlpPath, ...args] });
+      } else {
+        attempts.push({ cmd: "python3", cmdArgs: [ytDlpPath, ...args] });
+        attempts.push({ cmd: "python", cmdArgs: [ytDlpPath, ...args] });
+      }
+      attempts.push({ cmd: ytDlpPath, cmdArgs: args });
+      attempts.push({ cmd: "yt-dlp", cmdArgs: args });
+    }
+
+    let idx = 0;
+    let lastErr: Error | null = null;
+
+    const tryNext = () => {
+      if (idx >= attempts.length) {
+        return reject(lastErr || new Error("yt-dlp tidak tersedia"));
+      }
+      const { cmd, cmdArgs } = attempts[idx++];
+      execFile(cmd, cmdArgs, { timeout: timeoutMs, maxBuffer: 25 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (!error && stdout && stdout.trim()) {
+          return resolve(stdout.trim());
+        }
+        lastErr = new Error((stderr || (error && error.message) || "yt-dlp failed").trim());
+        if (
+          error &&
+          (error as NodeJS.ErrnoException).code !== "ENOENT" &&
+          !String(error.message).includes("ENOENT") &&
+          stdout === "" &&
+          stderr &&
+          !stderr.includes("is not recognized") &&
+          !stderr.includes("not found")
+        ) {
+          return reject(lastErr);
+        }
+        tryNext();
+      });
+    };
+
+    tryNext();
+  });
+}
+
+// API Endpoint to resolve YouTube links to direct stream URLs (multi-resolution via yt-dlp + ytdl-core fallback)
 app.post("/api/resolve-youtube", async (req, res) => {
   try {
     const { url } = req.body;
@@ -677,6 +756,110 @@ app.post("/api/resolve-youtube", async (req, res) => {
       return res.status(400).json({ success: false, error: "URL YouTube tidak valid." });
     }
 
+    // 1. Primary: yt-dlp
+    try {
+      const stdout = await runServerYtDlp(["--js-runtimes", "node", "-J", "--no-playlist", "--no-warnings", url], 45000);
+      const info = JSON.parse(stdout);
+      const rawFormats: any[] = Array.isArray(info?.formats) ? info.formats : [];
+      if (rawFormats.length > 0) {
+        const audioCandidates = rawFormats
+          .filter((f) => f && f.url && f.acodec && f.acodec !== "none" && (!f.vcodec || f.vcodec === "none") && f.ext !== "mhtml")
+          .sort((a, b) => {
+            const aM4a = a.ext === "m4a" || String(a.acodec || "").includes("mp4a") ? 1 : 0;
+            const bM4a = b.ext === "m4a" || String(b.acodec || "").includes("mp4a") ? 1 : 0;
+            if (bM4a !== aM4a) return bM4a - aM4a;
+            return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+          });
+        const bestAudio = audioCandidates[0] || null;
+        const bestAudioSize = bestAudio ? (bestAudio.filesize || bestAudio.filesize_approx || 0) : 0;
+
+        const videoCandidates = rawFormats.filter(
+          (f) => f && f.url && f.vcodec && f.vcodec !== "none" && f.height && f.height > 0 && f.ext !== "mhtml" && f.protocol !== "mhtml"
+        );
+
+        const scoreFormat = (f: any) => {
+          let score = 0;
+          const vc = String(f.vcodec || "").toLowerCase();
+          if (vc.includes("avc1") || vc.includes("h264")) score += 4000;
+          else if (vc.includes("vp9") || vc.includes("vp09")) score += 3000;
+          else if (vc.includes("av01")) score += 1500;
+          if (f.ext === "mp4") score += 800;
+          const proto = String(f.protocol || "").toLowerCase();
+          if (proto === "https" || proto === "http") score += 500;
+          else if (proto.includes("m3u8")) score += 100;
+          if (f.acodec && f.acodec !== "none") score += 200;
+          score += Math.min(99, (f.tbr || f.vbr || 0) / 100);
+          return score;
+        };
+
+        const buckets = new Map<string, any>();
+        for (const f of videoCandidates) {
+          const height = parseInt(String(f.height), 10) || 0;
+          const fps = f.fps ? Math.round(f.fps) : 0;
+          const fpsTag = fps >= 50 ? `${fps}` : "";
+          const key = `${height}p${fpsTag}`;
+          const existing = buckets.get(key);
+          if (!existing || scoreFormat(f) > scoreFormat(existing)) {
+            buckets.set(key, f);
+          }
+        }
+
+        const resolvedFormats = Array.from(buckets.entries())
+          .map(([key, f]) => {
+            const hasAudio = Boolean(f.acodec && f.acodec !== "none");
+            const vSize = f.filesize || f.filesize_approx || 0;
+            const totalSize = vSize > 0 ? (hasAudio ? vSize : vSize + bestAudioSize) : 0;
+            const height = parseInt(String(f.height), 10) || 0;
+            const fps = f.fps ? Math.round(f.fps) : 0;
+            return {
+              formatId: String(f.format_id || key),
+              label: key,
+              qualityLabel: f.format_note ? `${key} (${f.format_note})` : key,
+              height,
+              fps,
+              ext: f.ext || "mp4",
+              vcodec: f.vcodec || "",
+              acodec: hasAudio ? f.acodec : bestAudio ? bestAudio.acodec : "none",
+              hasAudio,
+              videoUrl: f.url,
+              audioUrl: hasAudio ? "" : bestAudio ? bestAudio.url : "",
+              filesize: totalSize,
+              sizeText: totalSize > 0 ? formatBytesHumanServer(totalSize) : "",
+            };
+          })
+          .sort((a, b) => b.height - a.height || (b.fps || 0) - (a.fps || 0));
+
+        const combinedFormats = rawFormats
+          .filter((f) => f && f.url && f.vcodec && f.vcodec !== "none" && f.acodec && f.acodec !== "none")
+          .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+        const bestFormat = resolvedFormats[0] || null;
+        const fallbackUrl = info.url || combinedFormats[0]?.url || "";
+        const thumbnail =
+          info.thumbnail ||
+          (Array.isArray(info.thumbnails) && info.thumbnails.length > 0 ? info.thumbnails[info.thumbnails.length - 1].url : "");
+
+        if (bestFormat || fallbackUrl) {
+          return res.json({
+            success: true,
+            source: "yt-dlp",
+            title: info.title || "YouTube Stream",
+            thumbnail,
+            duration: info.duration || 0,
+            videoUrl: bestFormat ? bestFormat.videoUrl : fallbackUrl,
+            audioUrl: bestFormat ? bestFormat.audioUrl : bestAudio ? bestAudio.url : "",
+            combinedUrl: combinedFormats[0]?.url || "",
+            hasCombinedAudio: bestFormat ? bestFormat.hasAudio : true,
+            formatQuality: bestFormat ? bestFormat.label : "Auto",
+            formats: resolvedFormats,
+          });
+        }
+      }
+    } catch (ytdlpErr: any) {
+      console.warn("yt-dlp failed in server.ts, falling back to @distube/ytdl-core:", ytdlpErr?.message || ytdlpErr);
+    }
+
+    // 2. Fallback: @distube/ytdl-core
     const { Ytdl } = await import("@distube/ytdl-core");
     const ytdl = new Ytdl();
     const info = await ytdl.getInfo(url);
@@ -685,26 +868,69 @@ app.post("/api/resolve-youtube", async (req, res) => {
       return res.status(400).json({ success: false, error: "Gagal mengambil format video YouTube." });
     }
 
-    const videoOnly = info.formats.filter((f) => f.hasVideo && !f.hasAudio);
-    const audioOnly = info.formats.filter((f) => f.hasAudio && !f.hasVideo);
-    const combined = info.formats.filter((f) => f.hasVideo && f.hasAudio);
+    const audioOnly = info.formats
+      .filter((f) => f.hasAudio && !f.hasVideo)
+      .sort((a: any, b: any) => (b.audioBitrate || b.bitrate || 0) - (a.audioBitrate || a.bitrate || 0));
+    const bestAudio = audioOnly[0] || null;
 
-    const bestVideo = videoOnly.length > 0 ? videoOnly[0] : (combined.length > 0 ? combined[0] : info.formats[0]);
-    const bestAudio = audioOnly.length > 0 ? audioOnly[0] : null;
+    const buckets = new Map<string, any>();
+    for (const f of info.formats.filter((fmt) => fmt.hasVideo && fmt.url)) {
+      const h = (f as any).height || parseInt(String(f.qualityLabel || "").replace(/\D+/g, ""), 10) || 0;
+      if (h <= 0) continue;
+      const fps = (f as any).fps && (f as any).fps >= 50 ? `${Math.round((f as any).fps)}` : "";
+      const key = `${h}p${fps}`;
+      const existing = buckets.get(key);
+      const fScore = (f.container === "mp4" ? 1000 : 0) + (f.bitrate || 0) / 1000;
+      const eScore = existing ? (existing.container === "mp4" ? 1000 : 0) + (existing.bitrate || 0) / 1000 : -1;
+      if (!existing || fScore > eScore) {
+        buckets.set(key, f);
+      }
+    }
 
+    const resolvedFormats = Array.from(buckets.entries())
+      .map(([key, f]) => {
+        const hasAudio = Boolean(f.hasAudio);
+        const sizeNum = parseInt(String(f.contentLength || "0"), 10) || 0;
+        const height = f.height || parseInt(key, 10) || 0;
+        return {
+          formatId: String(f.itag || key),
+          label: key,
+          qualityLabel: f.qualityLabel || key,
+          height,
+          fps: f.fps || 30,
+          ext: f.container || "mp4",
+          vcodec: f.codecs || "",
+          acodec: hasAudio ? f.audioCodec || "aac" : (bestAudio as any)?.audioCodec || "aac",
+          hasAudio,
+          videoUrl: f.url,
+          audioUrl: hasAudio ? "" : bestAudio ? bestAudio.url : "",
+          filesize: sizeNum,
+          sizeText: sizeNum > 0 ? formatBytesHumanServer(sizeNum) : "",
+        };
+      })
+      .sort((a, b) => b.height - a.height || (b.fps || 0) - (a.fps || 0));
+
+    const combined = info.formats.filter((f) => f.hasVideo && f.hasAudio).sort((a: any, b: any) => (b.height || 0) - (a.height || 0));
+    const bestFormat = resolvedFormats[0] || null;
     const thumbnail = info.videoDetails.thumbnails?.[info.videoDetails.thumbnails.length - 1]?.url || "";
     const title = info.videoDetails.title || "YouTube Stream";
-    const duration = typeof info.videoDetails.lengthSeconds === 'number' ? info.videoDetails.lengthSeconds : (parseInt(String(info.videoDetails.lengthSeconds || '0'), 10) || 0);
+    const duration =
+      typeof info.videoDetails.lengthSeconds === "number"
+        ? info.videoDetails.lengthSeconds
+        : parseInt(String(info.videoDetails.lengthSeconds || "0"), 10) || 0;
 
     res.json({
       success: true,
+      source: "ytdl-core",
       title,
-      videoUrl: bestVideo ? bestVideo.url : "",
-      audioUrl: bestAudio ? bestAudio.url : "",
-      combinedUrl: combined.length > 0 ? combined[0].url : "",
+      videoUrl: bestFormat ? bestFormat.videoUrl : combined[0]?.url || "",
+      audioUrl: bestFormat ? bestFormat.audioUrl : bestAudio ? bestAudio.url : "",
+      combinedUrl: combined[0]?.url || "",
+      hasCombinedAudio: bestFormat ? bestFormat.hasAudio : true,
       thumbnail,
       duration,
-      formatQuality: bestVideo ? (bestVideo.qualityLabel || bestVideo.quality || "") : "",
+      formatQuality: bestFormat ? bestFormat.label : "",
+      formats: resolvedFormats,
     });
   } catch (error: any) {
     console.error("Error resolving YouTube URL in server.ts:", error);

@@ -1050,37 +1050,274 @@ ipcMain.handle('get-proxy-status', (event, url) => {
   };
 });
 
+function findYtDlpExecutable() {
+  const possibleBinNames = process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp'];
+  const baseDirs = [
+    path.join(process.cwd(), 'bin'),
+    path.join(__dirname, '..', 'bin'),
+    path.join(process.resourcesPath || '', 'bin'),
+  ];
+  for (const dir of baseDirs) {
+    for (const name of possibleBinNames) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return 'yt-dlp';
+}
+
+function runYtDlpCommand(args, timeoutMs = 45000) {
+  return new Promise((resolve, reject) => {
+    const { execFile } = require('child_process');
+    const ytDlpPath = findYtDlpExecutable();
+    const isExe = ytDlpPath.toLowerCase().endsWith('.exe');
+
+    const attempts = [];
+    if (isExe || ytDlpPath === 'yt-dlp') {
+      attempts.push({ cmd: ytDlpPath, cmdArgs: args });
+    } else {
+      if (process.platform === 'win32') {
+        attempts.push({ cmd: 'python', cmdArgs: [ytDlpPath, ...args] });
+        attempts.push({ cmd: 'py', cmdArgs: ['-3', ytDlpPath, ...args] });
+        attempts.push({ cmd: 'python3', cmdArgs: [ytDlpPath, ...args] });
+      } else {
+        attempts.push({ cmd: 'python3', cmdArgs: [ytDlpPath, ...args] });
+        attempts.push({ cmd: 'python', cmdArgs: [ytDlpPath, ...args] });
+      }
+      attempts.push({ cmd: ytDlpPath, cmdArgs: args });
+      attempts.push({ cmd: 'yt-dlp', cmdArgs: args });
+    }
+
+    let idx = 0;
+    let lastErr = null;
+
+    const tryNext = () => {
+      if (idx >= attempts.length) {
+        return reject(lastErr || new Error('yt-dlp tidak tersedia di sistem'));
+      }
+      const { cmd, cmdArgs } = attempts[idx++];
+      execFile(cmd, cmdArgs, { timeout: timeoutMs, maxBuffer: 25 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (!error && stdout && stdout.trim()) {
+          return resolve(stdout.trim());
+        }
+        lastErr = new Error((stderr || (error && error.message) || 'yt-dlp failed').trim());
+        // If command was found and yt-dlp itself returned a YouTube extraction error (not ENOENT), don't retry other python binaries needlessly unless ENOENT
+        if (error && error.code !== 'ENOENT' && !String(error.message).includes('ENOENT') && stdout === '' && stderr && !stderr.includes('is not recognized') && !stderr.includes('not found')) {
+          return reject(lastErr);
+        }
+        tryNext();
+      });
+    };
+
+    tryNext();
+  });
+}
+
+function formatBytesHuman(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function buildYouTubeFormatListFromYtDlp(info) {
+  const rawFormats = Array.isArray(info.formats) ? info.formats : [];
+  const audioCandidates = rawFormats.filter(f =>
+    f && f.url && f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none') && f.ext !== 'mhtml'
+  );
+  audioCandidates.sort((a, b) => {
+    const aM4a = (a.ext === 'm4a' || (a.acodec || '').includes('mp4a')) ? 1 : 0;
+    const bM4a = (b.ext === 'm4a' || (b.acodec || '').includes('mp4a')) ? 1 : 0;
+    if (bM4a !== aM4a) return bM4a - aM4a;
+    return (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0);
+  });
+  const bestAudio = audioCandidates[0] || null;
+  const bestAudioSize = bestAudio ? (bestAudio.filesize || bestAudio.filesize_approx || 0) : 0;
+
+  const videoCandidates = rawFormats.filter(f =>
+    f && f.url && f.vcodec && f.vcodec !== 'none' && f.height && f.height > 0 && f.ext !== 'mhtml' && f.protocol !== 'mhtml'
+  );
+
+  // Score codecs for compatibility & quality within each resolution bucket
+  const scoreFormat = (f) => {
+    let score = 0;
+    const vc = (f.vcodec || '').toLowerCase();
+    if (vc.includes('avc1') || vc.includes('h264')) score += 4000;
+    else if (vc.includes('vp9') || vc.includes('vp09')) score += 3000;
+    else if (vc.includes('av01')) score += 1500;
+    if (f.ext === 'mp4') score += 800;
+    const proto = (f.protocol || '').toLowerCase();
+    if (proto === 'https' || proto === 'http') score += 500;
+    else if (proto.includes('m3u8')) score += 100;
+    if (f.acodec && f.acodec !== 'none') score += 200; // slight tie-break if same quality
+    score += Math.min(99, (f.tbr || f.vbr || 0) / 100);
+    return score;
+  };
+
+  const buckets = new Map();
+  for (const f of videoCandidates) {
+    const height = parseInt(f.height, 10) || 0;
+    const fps = f.fps ? Math.round(f.fps) : 0;
+    const fpsTag = fps >= 50 ? `${fps}` : '';
+    const key = `${height}p${fpsTag}`;
+    const existing = buckets.get(key);
+    if (!existing || scoreFormat(f) > scoreFormat(existing)) {
+      buckets.set(key, f);
+    }
+  }
+
+  const resolvedFormats = Array.from(buckets.entries())
+    .map(([key, f]) => {
+      const hasAudio = Boolean(f.acodec && f.acodec !== 'none');
+      const vSize = f.filesize || f.filesize_approx || 0;
+      const totalSize = vSize > 0 ? (hasAudio ? vSize : vSize + bestAudioSize) : 0;
+      const height = parseInt(f.height, 10) || 0;
+      const fps = f.fps ? Math.round(f.fps) : 0;
+      return {
+        formatId: String(f.format_id || key),
+        label: key,
+        qualityLabel: f.format_note ? `${key} (${f.format_note})` : key,
+        height,
+        fps,
+        ext: f.ext || 'mp4',
+        vcodec: f.vcodec || '',
+        acodec: hasAudio ? f.acodec : (bestAudio ? bestAudio.acodec : 'none'),
+        hasAudio,
+        videoUrl: f.url,
+        audioUrl: hasAudio ? '' : (bestAudio ? bestAudio.url : ''),
+        filesize: totalSize,
+        sizeText: totalSize > 0 ? formatBytesHuman(totalSize) : '',
+      };
+    })
+    .sort((a, b) => (b.height - a.height) || ((b.fps || 0) - (a.fps || 0)));
+
+  const combinedFormats = rawFormats
+    .filter(f => f && f.url && f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none')
+    .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+  return { resolvedFormats, bestAudio, combinedFormats };
+}
+
+async function extractYouTubeStreamsUnified(targetUrl) {
+  if (!targetUrl || typeof targetUrl !== 'string') return null;
+
+  // 1. Primary: yt-dlp library (supports multi-resolution DASH + combined streams)
+  try {
+    logStream(`[YT-DLP] Extracting multi-resolution formats for: ${targetUrl}`);
+    const stdout = await runYtDlpCommand(['--js-runtimes', 'node', '-J', '--no-playlist', '--no-warnings', targetUrl], 45000);
+    const info = JSON.parse(stdout);
+    if (info && Array.isArray(info.formats) && info.formats.length > 0) {
+      const { resolvedFormats, bestAudio, combinedFormats } = buildYouTubeFormatListFromYtDlp(info);
+      const bestFormat = resolvedFormats[0] || null;
+      const fallbackUrl = info.url || (combinedFormats[0] && combinedFormats[0].url) || '';
+      const thumbnail = info.thumbnail || (Array.isArray(info.thumbnails) && info.thumbnails.length > 0 ? info.thumbnails[info.thumbnails.length - 1].url : '');
+
+      if (bestFormat || fallbackUrl) {
+        logStream(`[YT-DLP SUCCESS] Found ${resolvedFormats.length} resolutions for "${info.title || 'YouTube Stream'}"`);
+        return {
+          success: true,
+          source: 'yt-dlp',
+          title: info.title || 'YouTube Stream',
+          thumbnail,
+          duration: info.duration || 0,
+          videoUrl: bestFormat ? bestFormat.videoUrl : fallbackUrl,
+          audioUrl: bestFormat ? bestFormat.audioUrl : (bestAudio ? bestAudio.url : ''),
+          combinedUrl: combinedFormats[0] ? combinedFormats[0].url : '',
+          hasCombinedAudio: bestFormat ? bestFormat.hasAudio : true,
+          formatQuality: bestFormat ? bestFormat.label : 'Auto',
+          formats: resolvedFormats,
+        };
+      }
+    }
+  } catch (ytdlpErr) {
+    logStream(`[YT-DLP WARNING] Failed to extract with yt-dlp (${ytdlpErr.message}), falling back to @distube/ytdl-core...`);
+  }
+
+  // 2. Fallback: @distube/ytdl-core
+  try {
+    const { Ytdl } = require('@distube/ytdl-core');
+    const ytdl = new Ytdl();
+    const info = await ytdl.getInfo(targetUrl);
+    if (!info || !info.formats || info.formats.length === 0) return null;
+
+    const audioOnly = info.formats.filter(f => f.hasAudio && !f.hasVideo);
+    audioOnly.sort((a, b) => (b.audioBitrate || b.bitrate || 0) - (a.audioBitrate || a.bitrate || 0));
+    const bestAudio = audioOnly[0] || null;
+
+    const videoFormats = info.formats.filter(f => f.hasVideo && f.url);
+    const buckets = new Map();
+    for (const f of videoFormats) {
+      const h = f.height || parseInt(String(f.qualityLabel || '').replace(/\D+/g, ''), 10) || 0;
+      if (h <= 0) continue;
+      const fps = f.fps && f.fps >= 50 ? `${Math.round(f.fps)}` : '';
+      const key = `${h}p${fps}`;
+      const existing = buckets.get(key);
+      const fScore = ((f.container === 'mp4') ? 1000 : 0) + (f.bitrate || 0) / 1000;
+      const eScore = existing ? (((existing.container === 'mp4') ? 1000 : 0) + (existing.bitrate || 0) / 1000) : -1;
+      if (!existing || fScore > eScore) {
+        buckets.set(key, f);
+      }
+    }
+
+    const resolvedFormats = Array.from(buckets.entries())
+      .map(([key, f]) => {
+        const hasAudio = Boolean(f.hasAudio);
+        const sizeNum = parseInt(String(f.contentLength || '0'), 10) || 0;
+        const height = f.height || parseInt(key, 10) || 0;
+        return {
+          formatId: String(f.itag || key),
+          label: key,
+          qualityLabel: f.qualityLabel || key,
+          height,
+          fps: f.fps || 30,
+          ext: f.container || 'mp4',
+          vcodec: f.codecs || '',
+          acodec: hasAudio ? (f.audioCodec || 'aac') : (bestAudio?.audioCodec || 'aac'),
+          hasAudio,
+          videoUrl: f.url,
+          audioUrl: hasAudio ? '' : (bestAudio ? bestAudio.url : ''),
+          filesize: sizeNum,
+          sizeText: sizeNum > 0 ? formatBytesHuman(sizeNum) : '',
+        };
+      })
+      .sort((a, b) => (b.height - a.height) || ((b.fps || 0) - (a.fps || 0)));
+
+    const combined = info.formats.filter(f => f.hasVideo && f.hasAudio).sort((a, b) => (b.height || 0) - (a.height || 0));
+    const bestFormat = resolvedFormats[0] || null;
+    const thumbnail = info.videoDetails?.thumbnails?.[info.videoDetails.thumbnails.length - 1]?.url || '';
+    const title = info.videoDetails?.title || 'YouTube Stream';
+    const duration = parseInt(String(info.videoDetails?.lengthSeconds || '0'), 10) || 0;
+
+    return {
+      success: true,
+      source: 'ytdl-core',
+      title,
+      thumbnail,
+      duration,
+      videoUrl: bestFormat ? bestFormat.videoUrl : (combined[0]?.url || ''),
+      audioUrl: bestFormat ? bestFormat.audioUrl : (bestAudio?.url || ''),
+      combinedUrl: combined[0]?.url || '',
+      hasCombinedAudio: bestFormat ? bestFormat.hasAudio : true,
+      formatQuality: bestFormat ? bestFormat.label : 'Auto',
+      formats: resolvedFormats,
+    };
+  } catch (err) {
+    logStream(`[YTDL RESOLVE HELPER ERROR] ${err.message}`);
+    return null;
+  }
+}
+
 ipcMain.removeHandler('resolve-youtube-url');
 ipcMain.handle('resolve-youtube-url', async (event, url) => {
   if (!url || typeof url !== 'string') return { success: false, error: 'URL tidak valid' };
   try {
-    const { Ytdl } = require('@distube/ytdl-core');
-    const ytdl = new Ytdl();
-    const info = await ytdl.getInfo(url);
-    if (!info || !info.formats || info.formats.length === 0) {
-      return { success: false, error: 'Format video tidak ditemukan' };
+    const result = await extractYouTubeStreamsUnified(url);
+    if (!result) {
+      return { success: false, error: 'Format video YouTube tidak ditemukan.' };
     }
-    const videoOnly = info.formats.filter((f) => f.hasVideo && !f.hasAudio);
-    const audioOnly = info.formats.filter((f) => f.hasAudio && !f.hasVideo);
-    const combined = info.formats.filter((f) => f.hasVideo && f.hasAudio);
-
-    const bestVideo = videoOnly.length > 0 ? videoOnly[0] : (combined.length > 0 ? combined[0] : info.formats[0]);
-    const bestAudio = audioOnly.length > 0 ? audioOnly[0] : null;
-
-    const thumbnail = info.videoDetails.thumbnails?.[info.videoDetails.thumbnails.length - 1]?.url || '';
-    const title = info.videoDetails.title || 'YouTube Stream';
-    const duration = parseInt(info.videoDetails.lengthSeconds, 10) || 0;
-
-    return {
-      success: true,
-      title,
-      videoUrl: bestVideo ? bestVideo.url : '',
-      audioUrl: bestAudio ? bestAudio.url : '',
-      combinedUrl: combined.length > 0 ? combined[0].url : '',
-      thumbnail,
-      duration,
-      formatQuality: bestVideo ? (bestVideo.qualityLabel || bestVideo.quality || '') : '',
-    };
+    return result;
   } catch (err) {
     console.error('[YTDL IPC ERROR]', err);
     return { success: false, error: err.message || 'Gagal memproses URL YouTube.' };
@@ -1353,81 +1590,31 @@ ipcMain.on('video-detected', (event, videoData) => {
 });
 
 // STANDALONE YT-DLP YOUTUBE RESOLVER (PENDETEKSI / PENGUNDUH ALTERNATIF)
-function resolveYoutubeWithYtDlp(url) {
-  return new Promise((resolve, reject) => {
-    const { execFile, exec } = require('child_process');
-    const path = require('path');
-    const fs = require('fs');
-
-    let ytDlpPath = path.join(process.cwd(), 'bin', 'yt-dlp');
-    if (!fs.existsSync(ytDlpPath)) {
-      ytDlpPath = path.join(__dirname, '..', 'bin', 'yt-dlp');
-    }
-    if (!fs.existsSync(ytDlpPath)) {
-      ytDlpPath = path.join(process.resourcesPath || '', 'bin', 'yt-dlp');
-    }
-
-    logStream(`[YT-DLP] Resolving URL: ${url} using path: ${ytDlpPath}`);
-
-    const args = ['--js-runtimes', 'node', '-g', '-f', 'best[ext=mp4]/best', url];
-
-    exec('python3 --version', (pyError) => {
-      let cmd, cmdArgs;
-      if (!pyError) {
-        cmd = 'python3';
-        cmdArgs = [ytDlpPath, ...args];
-      } else {
-        cmd = ytDlpPath;
-        cmdArgs = args;
-      }
-
-      execFile(cmd, cmdArgs, { timeout: 30000 }, (error, stdout, stderr) => {
-        if (error) {
-          logStream(`[YT-DLP ERROR] ${error.message}. Stderr: ${stderr}`);
-          reject(new Error(stderr || error.message));
-        } else {
-          const streamUrl = stdout.trim();
-          if (streamUrl && streamUrl.startsWith('http')) {
-            logStream(`[YT-DLP SUCCESS] Resolved streaming URL successfully!`);
-            resolve(streamUrl);
-          } else {
-            reject(new Error('Invalid URL returned by yt-dlp: ' + streamUrl));
-          }
-        }
-      });
-    });
-  });
+async function resolveYoutubeWithYtDlp(url) {
+  const args = ['--js-runtimes', 'node', '-g', '-f', 'best[ext=mp4]/best', url];
+  const stdout = await runYtDlpCommand(args, 30000);
+  const streamUrl = stdout.split(/\r?\n/)[0].trim();
+  if (streamUrl && streamUrl.startsWith('http')) {
+    logStream(`[YT-DLP SUCCESS] Resolved streaming URL successfully!`);
+    return streamUrl;
+  }
+  throw new Error('Invalid URL returned by yt-dlp: ' + streamUrl);
 }
 
+ipcMain.removeHandler('resolve-youtube');
 ipcMain.handle('resolve-youtube', async (event, url) => {
   try {
     const streamUrl = await resolveYoutubeWithYtDlp(url);
     return streamUrl;
   } catch (err) {
-    logStream(`[RESOLVE YOUTUBE ERROR] yt-dlp failed: ${err.message}. Falling back to Cobalt...`);
+    logStream(`[RESOLVE YOUTUBE ERROR] yt-dlp failed: ${err.message}. Falling back to extractYouTubeStreamsUnified...`);
     try {
-      const fetchClient = (net && typeof net.fetch === 'function') ? net.fetch : require('cross-fetch');
-      const res = await fetchClient('https://api.cobalt.tools/api/json', {
-        method: 'POST',
-        headers: {
-          'Accept': 'application/json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          url: url,
-          videoQuality: '720',
-          downloadMode: 'auto'
-        })
-      });
-      const cobaltData = await res.json();
-      if (cobaltData && cobaltData.url) {
-        logStream(`[RESOLVE YOUTUBE COBALT FALLBACK] Resolved via Cobalt successfully: ${cobaltData.url}`);
-        return cobaltData.url;
+      const info = await extractYouTubeStreamsUnified(url);
+      if (info && (info.combinedUrl || info.videoUrl)) {
+        return info.combinedUrl || info.videoUrl;
       }
-    } catch (cobaltErr) {
-      logStream(`[RESOLVE YOUTUBE COBALT FALLBACK ERROR] Cobalt fallback failed: ${cobaltErr.message}`);
-    }
-    throw err;
+    } catch (e) {}
+    return '';
   }
 });
 // ----------------------------------
@@ -1717,10 +1904,11 @@ function isAllowedAuthOrOAuth(urlToCheck) {
   return false;
 }
 
-// --- BROWSER SETTINGS (ACRYLIC ON/OFF) ---
+// --- BROWSER & WINDOW APPEARANCE SETTINGS ---
 const browserSettingsPath = path.join(app.getPath('userData'), 'browser-settings.json');
 let browserSettings = {
-  acrylicEnabled: true
+  acrylicEnabled: true,
+  micaTabbedEnabled: true
 };
 try {
   if (fs.existsSync(browserSettingsPath)) {
@@ -1849,6 +2037,38 @@ ipcMain.handle('get-acrylic-enabled', () => {
 ipcMain.on('set-acrylic-enabled', (event, enabled) => {
   browserSettings.acrylicEnabled = !!enabled;
   saveBrowserSettings();
+});
+
+function applyWindowMicaTabbed(win, enabled) {
+  if (!win || win.isDestroyed()) return;
+  const isMica = !!enabled;
+  try {
+    if (typeof win.setBackgroundMaterial === 'function') {
+      win.setBackgroundMaterial(isMica ? 'tabbed' : 'none');
+    }
+  } catch (e) {
+    logStream(`Failed to set backgroundMaterial (${isMica ? 'tabbed' : 'none'}): ${e.message}`);
+  }
+  try {
+    if (typeof win.setBackgroundColor === 'function') {
+      win.setBackgroundColor(isMica ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff'));
+    }
+  } catch (e) {
+    logStream(`Failed to set backgroundColor: ${e.message}`);
+  }
+}
+
+ipcMain.handle('get-mica-tabbed-enabled', () => {
+  return browserSettings.micaTabbedEnabled !== false;
+});
+
+ipcMain.on('set-mica-tabbed-enabled', (event, enabled) => {
+  browserSettings.micaTabbedEnabled = !!enabled;
+  saveBrowserSettings();
+  for (const win of openWindows) {
+    applyWindowMicaTabbed(win, browserSettings.micaTabbedEnabled);
+  }
+  logStream(`Windows 11 Mica Tabbed set to: ${browserSettings.micaTabbedEnabled}`);
 });
 
 // Feature flags IPC
@@ -2321,27 +2541,105 @@ if (fs.existsSync(adblockEnginePath)) {
   });
 }
 
-// 2. Background updater: only runs while main window is open
-async function updateAdblockEngineInBackground() {
-  if (isAdblockUpdating) return;
-  if (openWindows.length === 0) return;
+function getAdblockLibraryInfo() {
+  let exists = false;
+  let lastUpdated = null;
+  let sizeBytes = 0;
+  let isFresh = false;
+  try {
+    if (fs.existsSync(adblockEnginePath)) {
+      const stats = fs.statSync(adblockEnginePath);
+      exists = true;
+      lastUpdated = stats.mtimeMs;
+      sizeBytes = stats.size || 0;
+      const ageMs = Date.now() - stats.mtimeMs;
+      isFresh = ageMs < (24 * 60 * 60 * 1000);
+    }
+  } catch (e) {}
+  return {
+    exists,
+    lastUpdated,
+    sizeBytes,
+    filterListsCount: adblockFilterLists.filter(l => l !== 'custom:whitelist').length,
+    isUpdating: isAdblockUpdating,
+    engineLoaded: !!engineBlocker,
+    isFresh
+  };
+}
+
+function broadcastAdblockLibraryStatus(statusPayload) {
+  for (const win of openWindows) {
+    if (win && !win.isDestroyed() && win.webContents) {
+      win.webContents.send('adblock-library-status', {
+        ...statusPayload,
+        info: getAdblockLibraryInfo()
+      });
+    }
+  }
+}
+
+async function checkRemoteAdblockListsHaveUpdates(localMtimeMs) {
+  const sampleUrls = [
+    'https://easylist.to/easylist/easylist.txt',
+    'https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt'
+  ];
+  for (const listUrl of sampleUrls) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const resp = await net.fetch(listUrl, { method: 'HEAD', signal: controller.signal });
+      clearTimeout(timeout);
+      if (resp && resp.ok) {
+        const lastMod = resp.headers.get('last-modified');
+        if (lastMod) {
+          const remoteTime = Date.parse(lastMod);
+          if (!isNaN(remoteTime) && remoteTime > localMtimeMs) {
+            return true;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  return false;
+}
+
+// 2. Background & manual updater for AdBlock library
+async function updateAdblockEngineInBackground(options = {}) {
+  const { force = false, checkRemote = false } = options;
+  if (isAdblockUpdating) {
+    return { success: false, alreadyUpdating: true, info: getAdblockLibraryInfo() };
+  }
+  if (openWindows.length === 0) {
+    return { success: false, error: 'Aplikasi tidak aktif', info: getAdblockLibraryInfo() };
+  }
 
   const now = Date.now();
-  if (fs.existsSync(adblockEnginePath)) {
+  if (!force && fs.existsSync(adblockEnginePath)) {
     try {
       const stats = fs.statSync(adblockEnginePath);
       const ageMs = now - stats.mtimeMs;
       const oneDayMs = 24 * 60 * 60 * 1000;
-      if (ageMs < oneDayMs) {
+
+      if (checkRemote) {
+        broadcastAdblockLibraryStatus({ status: 'checking' });
+        const hasRemoteUpdate = await checkRemoteAdblockListsHaveUpdates(stats.mtimeMs);
+        if (!hasRemoteUpdate && ageMs < oneDayMs) {
+          logStream(`[AdBlock] Pemeriksaan selesai: Library filter adblock sudah versi terbaru.`);
+          const info = getAdblockLibraryInfo();
+          broadcastAdblockLibraryStatus({ status: 'up-to-date' });
+          return { success: true, updated: false, upToDate: true, info };
+        }
+      } else if (ageMs < oneDayMs) {
         logStream(`[AdBlock] Cache engine adblock masih segar (${(ageMs / (1000 * 60 * 60)).toFixed(1)} jam), tidak perlu update.`);
-        return;
+        return { success: true, updated: false, upToDate: true, info: getAdblockLibraryInfo() };
       }
     } catch (e) {}
   }
 
-  logStream('[AdBlock] Menjalankan pembaruan library filter adblock di latar belakang...');
+  logStream(`[AdBlock] Menjalankan ${force ? 'pembaruan paksa' : 'pembaruan'} library filter adblock...`);
   isAdblockUpdating = true;
   adblockAbortController = new AbortController();
+  broadcastAdblockLibraryStatus({ status: 'updating' });
 
   const fetchWithSignal = (url, opts = {}) => {
     return customFetch(url, { ...opts, signal: adblockAbortController ? adblockAbortController.signal : undefined });
@@ -2358,7 +2656,7 @@ async function updateAdblockEngineInBackground() {
     if ((adblockAbortController && adblockAbortController.signal.aborted) || openWindows.length === 0) {
       try { if (fs.existsSync(tempEnginePath)) fs.unlinkSync(tempEnginePath); } catch (e) {}
       logStream('[AdBlock] Pembaruan adblock dibatalkan karena aplikasi ditutup.');
-      return;
+      return { success: false, cancelled: true, info: getAdblockLibraryInfo() };
     }
 
     try {
@@ -2370,20 +2668,39 @@ async function updateAdblockEngineInBackground() {
 
     if (openWindows.length > 0) {
       applyEngineBlocker(newBlocker);
-      logStream('[AdBlock] Pembaruan filter adblock di latar belakang selesai.');
+      logStream('[AdBlock] Pembaruan filter adblock selesai.');
     }
+    const info = getAdblockLibraryInfo();
+    broadcastAdblockLibraryStatus({ status: 'updated' });
+    return { success: true, updated: true, info };
   } catch (err) {
     try { if (fs.existsSync(tempEnginePath)) fs.unlinkSync(tempEnginePath); } catch (e) {}
     if (adblockAbortController && adblockAbortController.signal.aborted) {
       logStream('[AdBlock] Pembaruan filter adblock dibatalkan.');
+      broadcastAdblockLibraryStatus({ status: 'cancelled' });
+      return { success: false, cancelled: true, info: getAdblockLibraryInfo() };
     } else {
-      logStream(`[AdBlock Error] Gagal memperbarui adblock di latar belakang: ${err.message}`);
+      logStream(`[AdBlock Error] Gagal memperbarui adblock: ${err.message}`);
+      broadcastAdblockLibraryStatus({ status: 'error', error: err.message });
+      return { success: false, error: err.message, info: getAdblockLibraryInfo() };
     }
   } finally {
     isAdblockUpdating = false;
     adblockAbortController = null;
   }
 }
+
+ipcMain.handle('get-adblock-library-info', () => {
+  return getAdblockLibraryInfo();
+});
+
+ipcMain.handle('check-adblock-library-update', async () => {
+  return await updateAdblockEngineInBackground({ force: false, checkRemote: true });
+});
+
+ipcMain.handle('update-adblock-library', async () => {
+  return await updateAdblockEngineInBackground({ force: true, checkRemote: false });
+});
 
 function stopAdblockUpdate() {
   if (adblockAbortController) {
@@ -2416,6 +2733,8 @@ function createWindow (initialVideoPath = null) {
     }
   }
 
+  const isMicaTabbed = browserSettings.micaTabbedEnabled !== false;
+
   const win = new BrowserWindow({
     width: 1280,
     height: 720,
@@ -2427,14 +2746,14 @@ function createWindow (initialVideoPath = null) {
       symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b', // zinc-900 for light mode
       height: 40
     },
-    backgroundMaterial: 'tabbed',
+    backgroundMaterial: isMicaTabbed ? 'tabbed' : 'none',
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false,
       webSecurity: false,
       zoomFactor: 1.0 // Skala diperkecil agar tidak terlalu besar
     },
-    backgroundColor: '#00000000',
+    backgroundColor: isMicaTabbed ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff'),
     autoHideMenuBar: true
   });
 
@@ -2587,13 +2906,18 @@ function createWindow (initialVideoPath = null) {
     }
   });
 
-  // Update titleBarOverlay when theme changes
+  // Update titleBarOverlay & fallback background when theme changes
   nativeTheme.on('updated', () => {
     if (win && !win.isDestroyed()) {
       win.setTitleBarOverlay({
         color: '#00000000',
         symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b'
       });
+      if (browserSettings.micaTabbedEnabled === false) {
+        try {
+          win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff');
+        } catch (e) {}
+      }
     }
   });
 
@@ -5623,6 +5947,12 @@ ipcMain.on('set-theme-mode', (event, mode) => {
     }
     logStream(`Theme mode set to: ${mode}`);
 
+    if (browserSettings.micaTabbedEnabled === false) {
+      for (const win of openWindows) {
+        applyWindowMicaTabbed(win, false);
+      }
+    }
+
     // Broadcast to mainWindow
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
       mainWindow.webContents.send('theme-mode-updated', mode);
@@ -5677,34 +6007,7 @@ ipcMain.on('set-multipart-download', (event, value) => {
 });
 
 async function resolveYouTubeStreams(targetUrl) {
-  if (!targetUrl || typeof targetUrl !== 'string') return null;
-  try {
-    const { Ytdl } = require('@distube/ytdl-core');
-    const ytdl = new Ytdl();
-    const info = await ytdl.getInfo(targetUrl);
-    if (!info || !info.formats || info.formats.length === 0) return null;
-
-    const videoOnly = info.formats.filter(f => f.hasVideo && !f.hasAudio);
-    const audioOnly = info.formats.filter(f => f.hasAudio && !f.hasVideo);
-    const combined = info.formats.filter(f => f.hasVideo && f.hasAudio);
-
-    videoOnly.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0));
-    audioOnly.sort((a, b) => (b.audioBitrate || b.bitrate || 0) - (a.audioBitrate || a.bitrate || 0));
-    combined.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0));
-
-    const bestVideo = videoOnly.length > 0 ? videoOnly[0] : (combined.length > 0 ? combined[0] : info.formats[0]);
-    const bestAudio = audioOnly.length > 0 ? audioOnly[0] : null;
-
-    return {
-      title: info.videoDetails?.title || 'YouTube Stream',
-      videoUrl: bestVideo ? bestVideo.url : '',
-      audioUrl: bestAudio ? bestAudio.url : '',
-      combinedUrl: combined.length > 0 ? combined[0].url : '',
-    };
-  } catch (err) {
-    logStream(`[YTDL RESOLVE HELPER ERROR] ${err.message}`);
-    return null;
-  }
+  return await extractYouTubeStreamsUnified(targetUrl);
 }
 
 ipcMain.on('download-hls', async (event, url, defaultName, referer, tabId, allDetectedM3u8s, audioUrl) => {
@@ -5819,10 +6122,11 @@ ipcMain.on('download-hls', async (event, url, defaultName, referer, tabId, allDe
     let currentSpeed = 0;
 
     let finalUrl = url;
-    let finalAudioUrl = audioUrl || null;
+    let finalAudioUrl = audioUrl === '__COMBINED__' ? null : (audioUrl || null);
+    const isAlreadyCombined = audioUrl === '__COMBINED__';
 
     const isYoutube = url.includes('youtube.com') || url.includes('youtu.be') || (referer && (referer.includes('youtube.com') || referer.includes('youtu.be')));
-    if (isYoutube || !finalAudioUrl) {
+    if (!isAlreadyCombined && (isYoutube || !finalAudioUrl)) {
       if (!finalAudioUrl && (url.includes('youtube.com') || url.includes('youtu.be'))) {
         logStream(`[YOUTUBE DOWNLOAD] Resolving YouTube URL for video + audio: ${url}`);
         const ytInfo = await resolveYouTubeStreams(url);
@@ -6330,36 +6634,6 @@ ipcMain.handle('read-file-text', async (event, filePath) => {
   }
 });
 
-ipcMain.removeHandler('resolve-youtube-url');
-ipcMain.handle('resolve-youtube-url', async (event, targetUrl) => {
-  const info = await resolveYouTubeStreams(targetUrl);
-  if (!info) return { success: false, error: 'Gagal mengekstrak YouTube URL.' };
-  return {
-    success: true,
-    title: info.title,
-    videoUrl: info.videoUrl,
-    audioUrl: info.audioUrl,
-    combinedUrl: info.combinedUrl,
-  };
-});
-
-ipcMain.removeHandler('resolve-youtube');
-ipcMain.handle('resolve-youtube', async (event, targetUrl) => {
-  try {
-    const { Ytdl } = require('@distube/ytdl-core');
-    const ytdl = new Ytdl();
-    const info = await ytdl.getInfo(targetUrl);
-    if (!info || !info.formats || info.formats.length === 0) {
-      return '';
-    }
-    const combined = info.formats.filter(f => f.hasVideo && f.hasAudio);
-    const videoOnly = info.formats.filter(f => f.hasVideo && !f.hasAudio);
-    const best = combined.length > 0 ? combined[0] : (videoOnly.length > 0 ? videoOnly[0] : info.formats[0]);
-    return best ? best.url : '';
-  } catch (err) {
-    return '';
-  }
-});
 
 ipcMain.handle('trim-video-segment', async (event, { inputPath, startTime, duration, suggestedName, accurate = true }) => {
   const win = getWindowFromEvent(event) || mainWindow;
@@ -6874,20 +7148,13 @@ if (!gotTheLock) {
       
       const url = details.url.toLowerCase();
       
-      // Filter ketat: Abaikan gambar, thumbnail, preview singkat, dan iklan
+      // Abaikan gambar, sprite, storyboard, dan iklan
       const isImage = details.resourceType === 'image' || url.match(/\.(jpg|jpeg|png|gif|webp|svg|ico)(\?|$)/);
-      const isPreview = url.match(/(preview|thumb|storyboard|sprite|teaser|trailer|promo|sample|short)/) && 
-                        !url.includes('spankbang') && 
-                        !url.includes('sb-preview') &&
-                        !url.match(/\.(mp4|m3u8|webm)(\?|$)/);
+      const isNonVideoPreview = url.match(/(storyboard|sprite|vtt|bif)/);
       const isAd = url.match(/(\/ads\/|ad-|tracker|banner|popunder|vast|vmap|adserver|analytics)/);
       
-      if (isImage || isPreview || isAd) return;
+      if (isImage || isNonVideoPreview || isAd) return;
 
-      // Cek apakah ini benar-benar video stream utama
-      // Fokus pada HLS (.m3u8), DASH (.mpd), atau file video langsung (.mp4, .webm)
-      // Abaikan segmen individual (.ts, .m4s, .vtt) agar list tidak penuh
-      
       // Abaikan resource type yang jelas bukan video
       const isDocumentOrScript = ['mainFrame', 'subFrame', 'stylesheet', 'script', 'font', 'ping', 'cspReport'].includes(details.resourceType);
       if (isDocumentOrScript) return;
@@ -6908,33 +7175,56 @@ if (!gotTheLock) {
       const isDirectVideo = (details.resourceType === 'media' || url.match(/\.(mp4|webm|mov|avi)(\?|$)/) || isVideoContentType) && !url.match(/\.(ts|m4s|vtt)(\?|$)/);
 
       if ((isMainStream || isDirectVideo) && mainWindow && !mainWindow.isDestroyed()) {
-        // Abaikan file video yang ukurannya terlalu kecil (kemungkinan preview/iklan) < 2MB
         let contentLength = 0;
+        let totalRangeBytes = 0;
         if (details.responseHeaders) {
           const clHeader = details.responseHeaders['Content-Length'] || details.responseHeaders['content-length'];
           if (clHeader && clHeader.length > 0) {
-            contentLength = parseInt(clHeader[0], 10);
+            contentLength = parseInt(clHeader[0], 10) || 0;
+          }
+          const crHeader = details.responseHeaders['Content-Range'] || details.responseHeaders['content-range'];
+          if (crHeader && crHeader.length > 0) {
+            const rangeMatch = crHeader[0].match(/\/(\d+)$/);
+            if (rangeMatch) {
+              totalRangeBytes = parseInt(rangeMatch[1], 10) || 0;
+            }
           }
         }
 
-        // Jika direct video (bukan stream) dan ukurannya kurang dari 2MB, abaikan (kemungkinan preview)
-        if (!isMainStream && isDirectVideo && contentLength > 0 && contentLength < 2 * 1024 * 1024) {
-          logStream(`[IGNORED SMALL VIDEO] ${details.url} (${Math.round(contentLength/1024)} KB)`);
-          return;
+        const effectiveSizeBytes = totalRangeBytes > 0 ? totalRangeBytes : contentLength;
+
+        const isPreviewUrl = Boolean(
+          url.match(/(preview|mediabook|mouseover|hover[_-]?video|thumb(nail)?s?[_\/-]|videopreview|video_preview|sb-preview|moving_thumb|teaser|trailer|promo|sample|snippet|_preview|-preview|\/preview\/|\/previews\/|\/thumbs\/|\/thumb\/|320x180|240x135|160x90|_prev\.|_t\.mp4|_p\.mp4)/)
+        );
+
+        const activeView = getActiveSnifferView();
+        const activeTabUrl = activeView && activeView.webContents ? (activeView.webContents.getURL() || '').toLowerCase() : '';
+        const isYoutubeHoverPreview = url.includes('googlevideo.com/videoplayback') &&
+          activeTabUrl.includes('youtube.com') &&
+          !activeTabUrl.includes('/watch') &&
+          !activeTabUrl.includes('/shorts/');
+
+        const isSmallDirectVideo = !isMainStream && isDirectVideo && effectiveSizeBytes > 0 && effectiveSizeBytes < 3 * 1024 * 1024;
+        const isPreview = isPreviewUrl || isYoutubeHoverPreview || isSmallDirectVideo;
+
+        // Jika direct video sangat kecil < 2MB dan bukan main stream, tetap log
+        if (isSmallDirectVideo) {
+          logStream(`[SNIFFER PREVIEW FILTER] Tagged small/preview video (${Math.round(effectiveSizeBytes / 1024)} KB): ${details.url}`);
         }
 
         // Coba deteksi resolusi dari URL jika ada (misal: 1080p, 720p, 480p)
         const resMatch = url.match(/(1080p|720p|480p|360p|240p|1080|720|480|360|240)/);
         const resolutionStr = resMatch ? ` [${resMatch[1]}]` : '';
         
-        logStream(`[SNIFFER] Video detected: ${details.url}`);
+        logStream(`[SNIFFER] Video detected${isPreview ? ' (Preview)' : ''}: ${details.url}`);
         if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
-            const activeView = getActiveSnifferView();
             mainWindow.webContents.send('video-detected', {
             url: details.url,
             type: (isMainStream ? 'HLS/DASH STREAM' : 'DIRECT VIDEO') + resolutionStr,
             timestamp: Date.now(),
-            size: contentLength > 0 ? `${(contentLength / (1024 * 1024)).toFixed(2)} MB` : undefined,
+            size: effectiveSizeBytes > 0 ? `${(effectiveSizeBytes / (1024 * 1024)).toFixed(2)} MB` : undefined,
+            sizeBytes: effectiveSizeBytes > 0 ? effectiveSizeBytes : undefined,
+            isPreview: isPreview,
             title: activeView && activeView.webContents ? activeView.webContents.getTitle() : 'Unknown Video'
           });
         }

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { t, Language } from '../services/i18n';
-import { SavedCollection, SavedLoop, dbService, PreferenceSettings } from '../services/db';
+import { SavedCollection, SavedLoop, dbService, PreferenceSettings, AppearanceSettings } from '../services/db';
 import { CreatePlaylistModal } from './CreatePlaylistModal';
 import { AddFilesToPlaylistModal } from './AddFilesToPlaylistModal';
 import { EditPlaylistModal } from './EditPlaylistModal';
@@ -39,7 +39,8 @@ export const EmptyState = ({
   activeDownloadsCount = 0,
   completedDownloadsCount = 0,
   onLoadLoop,
-  preferenceSettings
+  preferenceSettings,
+  appearanceSettings
 }: { 
   onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void,
   onShowNetworkModal: () => void,
@@ -65,8 +66,10 @@ export const EmptyState = ({
   activeDownloadsCount?: number,
   completedDownloadsCount?: number,
   onLoadLoop?: (videoId: string, loop: SavedLoop) => void,
-  preferenceSettings?: PreferenceSettings
+  preferenceSettings?: PreferenceSettings,
+  appearanceSettings?: AppearanceSettings
 }) => {
+  const isMicaTabbedEnabled = appearanceSettings?.micaTabbedEnabled !== false;
   const { getLocalFileUrl } = useElectron();
   const [loopThumbnails, setLoopThumbnails] = useState<Record<string, string>>({});
   const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
@@ -688,7 +691,13 @@ export const EmptyState = ({
       setShowSuggestions(false);
     }
   };  return (
-    <div className={`absolute inset-0 w-full h-full flex flex-row items-stretch z-10 overflow-hidden ${isFullscreen ? 'bg-white dark:bg-zinc-950' : 'bg-white/0 dark:bg-black/0'} backdrop-blur-2xl text-zinc-900 dark:text-zinc-50 transition-colors duration-300`}>
+    <div className={`absolute inset-0 w-full h-full flex flex-row items-stretch z-10 overflow-hidden ${
+      isFullscreen
+        ? 'bg-white dark:bg-zinc-950'
+        : isMicaTabbedEnabled
+        ? 'bg-white/0 dark:bg-black/0 backdrop-blur-2xl'
+        : 'bg-white dark:bg-black'
+    } text-zinc-900 dark:text-zinc-50 transition-colors duration-300`}>
       {/* Sidebar Wrapper with Hover Group for Mobile Auto-hide */}
       <div className="relative md:static shrink-0 group/sidebar z-30">
         {/* Invisible Hover Zone (only active on mobile/small screens) */}
@@ -697,8 +706,10 @@ export const EmptyState = ({
         <div className={`fixed sm:static inset-y-0 left-0 w-16 md:w-64 lg:w-72 h-full -translate-x-full sm:translate-x-0 group-hover/sidebar:translate-x-0 transition-all duration-300 z-30 ${
           isFullscreen 
             ? 'bg-zinc-50 dark:bg-zinc-900' 
-            : 'bg-white/0 dark:bg-black/0'
-        } border-r border-zinc-200/50 dark:border-zinc-800/40 backdrop-blur-3xl flex flex-col justify-between px-2 md:px-6 py-4 md:py-6 shadow-xl sm:shadow-none overflow-y-auto custom-scrollbar`}>
+            : isMicaTabbedEnabled
+            ? 'bg-white/0 dark:bg-black/0 backdrop-blur-3xl'
+            : 'bg-white dark:bg-black'
+        } border-r border-zinc-200/50 dark:border-zinc-800/40 flex flex-col justify-between px-2 md:px-6 py-4 md:py-6 shadow-xl sm:shadow-none overflow-y-auto custom-scrollbar`}>
           <div>
             {/* Brand Logo */}
             <div className="flex items-center gap-3 mb-8 justify-center md:justify-start">

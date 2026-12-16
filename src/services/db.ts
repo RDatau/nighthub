@@ -68,6 +68,7 @@ export interface AppearanceSettings {
   transparency: number;
   displayMode?: 'default' | 'compact';
   themeMode?: 'dark' | 'light' | 'auto';
+  micaTabbedEnabled?: boolean;
 }
 
 export interface VideoSettings {
