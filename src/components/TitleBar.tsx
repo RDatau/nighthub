@@ -71,6 +71,50 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     }
     return false;
   }, []);
+  const [macTitleBarMode, setMacTitleBarMode] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nighthubMacTitleBarMode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [overlayLeftInset, setOverlayLeftInset] = React.useState<number>(0);
+
+  React.useEffect(() => {
+    const handleMacModeChange = (e: Event) => {
+      const detail = (e as CustomEvent<boolean>).detail;
+      setMacTitleBarMode(Boolean(detail));
+    };
+    window.addEventListener('nighthub-mac-titlebar-changed', handleMacModeChange);
+
+    const wco = typeof navigator !== 'undefined' ? (navigator as any).windowControlsOverlay : null;
+    const updateInset = () => {
+      try {
+        if (wco && wco.visible && typeof wco.getTitlebarAreaRect === 'function') {
+          const rect = wco.getTitlebarAreaRect();
+          setOverlayLeftInset(rect && rect.x > 0 ? Math.ceil(rect.x) : 0);
+        } else {
+          setOverlayLeftInset(0);
+        }
+      } catch {
+        setOverlayLeftInset(0);
+      }
+    };
+    updateInset();
+    if (wco && typeof wco.addEventListener === 'function') {
+      wco.addEventListener('geometrychange', updateInset);
+    }
+
+    return () => {
+      window.removeEventListener('nighthub-mac-titlebar-changed', handleMacModeChange);
+      if (wco && typeof wco.removeEventListener === 'function') {
+        wco.removeEventListener('geometrychange', updateInset);
+      }
+    };
+  }, []);
+
+  const useMacLayout = isMac || macTitleBarMode || overlayLeftInset > 0;
+  const leftSpacerWidth = useMacLayout ? Math.max(overlayLeftInset, 84) : 16;
 
   React.useEffect(() => {
     return () => {
@@ -260,8 +304,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       className="flex-none h-10 flex items-center z-[9999] titlebar-drag bg-transparent select-none w-full relative"
       onContextMenu={onTitleBarContextMenu}
     >
-      {/* Spacer for left padding (reserves space for macOS traffic lights) */}
-      <div className={`${isMac ? 'w-[78px]' : 'w-4'} flex-none`}></div>
+      {/* Spacer for left padding (reserves space for native macOS / WacOS traffic lights) */}
+      <div style={{ width: `${leftSpacerWidth}px` }} className="flex-none"></div>
       
       {/* Icon and Title / Tabs */}
       <div className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300 text-xs font-medium h-full flex-1 min-w-0 overflow-hidden">
@@ -415,7 +459,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Spacer for right window controls (Windows/Linux titleBarOverlay only) */}
-      <div className={`ml-auto ${isMac ? 'w-4' : 'w-[140px]'} h-full titlebar-nodrag flex-none`}></div>
+      <div className={`ml-auto ${useMacLayout ? 'w-4' : 'w-[140px]'} h-full titlebar-nodrag flex-none`}></div>
 
       {/* Hover Preview Popover */}
       <AnimatePresence>

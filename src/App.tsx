@@ -1510,6 +1510,16 @@ export default function App() {
     }
   }, [isSettingsLoaded, appearanceSettings.micaTabbedEnabled]);
 
+  // Sync Mac Title Bar (WacOS) mode with TitleBar instances
+  useEffect(() => {
+    if (!isSettingsLoaded) return;
+    try {
+      const enabled = Boolean(appearanceSettings.macTitleBarMode);
+      localStorage.setItem('nighthubMacTitleBarMode', String(enabled));
+      window.dispatchEvent(new CustomEvent('nighthub-mac-titlebar-changed', { detail: enabled }));
+    } catch {}
+  }, [isSettingsLoaded, appearanceSettings.macTitleBarMode]);
+
   // Sync language with Electron
   useEffect(() => {
     const ipc = electron.getIpcRenderer();

@@ -69,6 +69,7 @@ export interface AppearanceSettings {
   displayMode?: 'default' | 'compact';
   themeMode?: 'dark' | 'light' | 'auto';
   micaTabbedEnabled?: boolean;
+  macTitleBarMode?: boolean;
 }
 
 export interface VideoSettings {
