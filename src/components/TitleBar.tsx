@@ -54,6 +54,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const titleBarRef = React.useRef<HTMLDivElement>(null);
   const { isElectron, getIpcRenderer } = useElectron();
   const [failedFavicons, setFailedFavicons] = React.useState<Record<string, boolean>>({});
+  const isMac = React.useMemo(() => {
+    try {
+      const win = typeof window !== 'undefined' ? (window as any) : null;
+      if (win?.process?.platform) return win.process.platform === 'darwin';
+      const os = win?.require?.('os');
+      if (os && typeof os.platform === 'function') return os.platform() === 'darwin';
+      if (typeof process !== 'undefined' && process.platform) {
+        return process.platform === 'darwin';
+      }
+    } catch {
+      // Ignore if Node globals are unavailable
+    }
+    if (typeof navigator !== 'undefined') {
+      return /macintosh|mac os x/i.test(navigator.userAgent || '');
+    }
+    return false;
+  }, []);
 
   React.useEffect(() => {
     return () => {
@@ -243,17 +260,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       className="flex-none h-10 flex items-center z-[9999] titlebar-drag bg-transparent select-none w-full relative"
       onContextMenu={onTitleBarContextMenu}
     >
-      {/* Spacer for left padding */}
-      <div className="w-4 flex-none"></div>
+      {/* Spacer for left padding (reserves space for macOS traffic lights) */}
+      <div className={`${isMac ? 'w-[78px]' : 'w-4'} flex-none`}></div>
       
       {/* Icon and Title / Tabs */}
-      <div className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300 text-xs font-medium h-full flex-1 overflow-hidden">
+      <div className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300 text-xs font-medium h-full flex-1 min-w-0 overflow-hidden">
         {isSnifferOpen ? (
           <>
             <Globe size={14} className="text-orange-600 dark:text-amber-500 flex-none" />
             
             {/* Tab System */}
-            <div className="ml-1 flex items-end h-full pt-[5px] gap-0.5 flex-1 overflow-x-auto overflow-y-hidden scrollbar-none px-[5px]">
+            <div className="ml-1 flex items-end h-full pt-[5px] gap-0.5 flex-1 min-w-0 overflow-x-auto overflow-y-hidden scrollbar-none px-3">
               {tabs.map(tab => (
                 <div 
                   key={tab.id}
@@ -397,8 +414,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Spacer for right window controls (Minimize, Maximize, Close) provided by titleBarOverlay */}
-      <div className="ml-auto w-[140px] h-full titlebar-nodrag flex-none"></div>
+      {/* Spacer for right window controls (Windows/Linux titleBarOverlay only) */}
+      <div className={`ml-auto ${isMac ? 'w-4' : 'w-[140px]'} h-full titlebar-nodrag flex-none`}></div>
 
       {/* Hover Preview Popover */}
       <AnimatePresence>

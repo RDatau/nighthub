@@ -2733,6 +2733,7 @@ function createWindow (initialVideoPath = null) {
     }
   }
 
+  const isMacOS = process.platform === 'darwin';
   const isMicaTabbed = browserSettings.micaTabbedEnabled !== false;
 
   const win = new BrowserWindow({
@@ -2741,11 +2742,15 @@ function createWindow (initialVideoPath = null) {
     title: "NightHUB Player",
     icon: path.join(__dirname, '../public/icon.svg'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#00000000',
-      symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b', // zinc-900 for light mode
-      height: 40
-    },
+    ...(isMacOS
+      ? { trafficLightPosition: { x: 14, y: 13 } }
+      : {
+          titleBarOverlay: {
+            color: '#00000000',
+            symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b', // zinc-900 for light mode
+            height: 40
+          }
+        }),
     backgroundMaterial: isMicaTabbed ? 'tabbed' : 'none',
     webPreferences: {
       nodeIntegration: true,
@@ -2909,10 +2914,12 @@ function createWindow (initialVideoPath = null) {
   // Update titleBarOverlay & fallback background when theme changes
   nativeTheme.on('updated', () => {
     if (win && !win.isDestroyed()) {
-      win.setTitleBarOverlay({
-        color: '#00000000',
-        symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b'
-      });
+      if (process.platform !== 'darwin' && typeof win.setTitleBarOverlay === 'function') {
+        win.setTitleBarOverlay({
+          color: '#00000000',
+          symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#18181b'
+        });
+      }
       if (browserSettings.micaTabbedEnabled === false) {
         try {
           win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff');
