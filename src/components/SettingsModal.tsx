@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Plus, Minus, Palette, Square, Clock, Settings, Monitor, RotateCcw, Save, FlipHorizontal, FlipVertical, RotateCw, Search, Volume2, Sliders, Zap, ArrowLeftRight, Cpu, Activity, Type, ChevronDown, Repeat, Database, Download, Trash2, Upload, CheckCircle2, AlertTriangle, AlertCircle, XCircle, Eye, EyeOff, Key, Sparkles, ExternalLink, Loader2, SunMedium, Layers, Move, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Check, Play, Terminal, Info, Copy, ShieldCheck, Lock, Unlock } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion } from 'motion/react';
 import { AppearanceSettings, VideoSettings, PreferenceSettings, PlayerSettings, dbService, MpvInterpolationSettings } from '../services/db';
 import { getLocalDateString, resolveBrowserDownloadName } from '../services/fileUtils';
 import { t } from '../services/i18n';

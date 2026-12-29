@@ -17,6 +17,21 @@ export default defineConfig(({mode}) => {
         'jsmediatags': 'jsmediatags/dist/jsmediatags.min.js',
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('three') || id.includes('@react-three')) return 'vendor-three';
+            if (id.includes('hls.js') || id.includes('mpegts.js')) return 'vendor-streaming';
+            if (id.includes('mediainfo.js')) return 'vendor-mediainfo';
+            if (id.includes('motion')) return 'vendor-motion';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) return 'vendor-react';
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

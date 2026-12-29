@@ -1,35 +1,35 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { Play, Pause, Square, Volume2, VolumeX, Maximize, Minimize, FileVideo, ListVideo, MessageSquare, Settings, Repeat, X, Plus, Gauge, Info, Subtitles, Search, Save, Download, Link, Camera, Video, Shuffle, Repeat1, LayoutGrid, List, BookmarkPlus, MapPin, Trash2, FolderOpen, PictureInPicture2, AlertCircle, CheckCircle2, Move, Eye, EyeOff } from 'lucide-react';
-import MediaInfoFactory from 'mediainfo.js';
 
 import { DragOverlay } from './components/DragOverlay';
 import { OSD } from './components/OSD';
 import { EmptyState } from './components/EmptyState';
 import { ContextMenu } from './components/ContextMenu';
-import { NetworkStreamModal } from './components/NetworkStreamModal';
-import { SaveCollectionModal } from './components/SaveCollectionModal';
-import { SavedCollection } from './components/LoadCollectionModal';
-import { AddMarkerModal } from './components/AddMarkerModal';
-import { AddLoopModal } from './components/AddLoopModal';
-import { MarkerListModal } from './components/MarkerListModal';
+import type { SavedCollection } from './components/LoadCollectionModal';
 import { PlaylistSidebar } from './components/PlaylistSidebar';
 import { SubtitleBrowserSidebar } from './components/SubtitleBrowserSidebar';
-import { SettingsModal } from './components/SettingsModal';
-import { AboutModal } from './components/AboutModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
-import { MemoryManagerModal } from './components/MemoryManagerModal';
-import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { ResumeOverlay } from './components/ResumeOverlay';
-import { WebSnifferModal } from './components/WebSnifferModal';
-import { AILiveCompanionModal } from './components/AILiveCompanionModal';
 import { TopControls } from './components/TopControls';
 import { BottomControls } from './components/BottomControls';
 import { AmbientGlow } from './components/AmbientGlow';
 import { FrameInterpolator } from './components/FrameInterpolator';
-import { Video360Viewer } from './components/Video360Viewer';
 import { SubtitleItem } from './components/SubtitleItem';
 import { ElegantMarker, CustomMarkerIcon } from './components/Icons';
 import { TitleBar } from './components/TitleBar';
+
+const NetworkStreamModal = lazy(() => import('./components/NetworkStreamModal').then(m => ({ default: m.NetworkStreamModal })));
+const SaveCollectionModal = lazy(() => import('./components/SaveCollectionModal').then(m => ({ default: m.SaveCollectionModal })));
+const AddMarkerModal = lazy(() => import('./components/AddMarkerModal').then(m => ({ default: m.AddMarkerModal })));
+const AddLoopModal = lazy(() => import('./components/AddLoopModal').then(m => ({ default: m.AddLoopModal })));
+const MarkerListModal = lazy(() => import('./components/MarkerListModal').then(m => ({ default: m.MarkerListModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
+const AboutModal = lazy(() => import('./components/AboutModal').then(m => ({ default: m.AboutModal })));
+const ShortcutsModal = lazy(() => import('./components/ShortcutsModal').then(m => ({ default: m.ShortcutsModal })));
+const MemoryManagerModal = lazy(() => import('./components/MemoryManagerModal').then(m => ({ default: m.MemoryManagerModal })));
+const AudioSettingsModal = lazy(() => import('./components/AudioSettingsModal').then(m => ({ default: m.AudioSettingsModal })));
+const WebSnifferModal = lazy(() => import('./components/WebSnifferModal').then(m => ({ default: m.WebSnifferModal })));
+const AILiveCompanionModal = lazy(() => import('./components/AILiveCompanionModal').then(m => ({ default: m.AILiveCompanionModal })));
+const Video360Viewer = lazy(() => import('./components/Video360Viewer').then(m => ({ default: m.Video360Viewer })));
 
 import { dbService, VideoMarker, SavedLoop, AppearanceSettings, VideoSettings, PreferenceSettings, VideoMetadata, MpvInterpolationSettings } from './services/db';
 import { isAudioMedia, isSameMediaFile, getMediaFileKey } from './services/mediaUtils';
@@ -247,6 +247,10 @@ export default function App() {
     return true;
   });
   const [showAILive, setShowAILive] = useState(false);
+  const [hasOpenedAILive, setHasOpenedAILive] = useState(false);
+  useEffect(() => {
+    if (showAILive) setHasOpenedAILive(true);
+  }, [showAILive]);
   const [isAIPinned, setIsAIPinned] = useState(true);
   const [showPlaylist, setShowPlaylist] = useState(false);
   const [showSubSettings, setShowSubSettings] = useState(false);
@@ -384,10 +388,12 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingCountdown, setRecordingCountdown] = useState<number | null>(null);
   const [showWebSniffer, setShowWebSniffer] = useState(false);
+  const [hasOpenedSniffer, setHasOpenedSniffer] = useState(false);
   const [snifferInitialUrl, setSnifferInitialUrl] = useState<string | null>(null);
   const showWebSnifferRef = useRef(showWebSniffer);
   useEffect(() => {
     showWebSnifferRef.current = showWebSniffer;
+    if (showWebSniffer) setHasOpenedSniffer(true);
   }, [showWebSniffer]);
 
   useEffect(() => {
@@ -1583,6 +1589,7 @@ export default function App() {
       if (file && file.size && file.size > 0 && file.name.toLowerCase().endsWith('.mkv')) {
         let mediainfo: any = null;
         try {
+          const { default: MediaInfoFactory } = await import('mediainfo.js');
           mediainfo = await MediaInfoFactory({
             format: 'object',
             locateFile: (path, prefix) => {
@@ -5048,7 +5055,9 @@ export default function App() {
 
           {is360Mode && videoRef.current && (
             <div className="absolute inset-0 z-10">
-              <Video360Viewer videoElement={videoRef.current} projectionMode={projectionMode} stereoMode={stereoMode} />
+              <Suspense fallback={null}>
+                <Video360Viewer videoElement={videoRef.current} projectionMode={projectionMode} stereoMode={stereoMode} />
+              </Suspense>
             </div>
           )}
 
@@ -5473,39 +5482,51 @@ export default function App() {
       {/* Remaining Modals and Overlays */}
       <div onContextMenu={(e) => e.stopPropagation()} className="contents">
         {/* About Modal */}
-        <AboutModal
-          show={showAbout}
-          onClose={() => setShowAbout(false)}
-          currentFile={playlist.currentIndex !== -1 ? playlist.playlist[playlist.currentIndex] : null}
-          videoElement={videoRef.current}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showAbout && (
+          <Suspense fallback={null}>
+            <AboutModal
+              show={showAbout}
+              onClose={() => setShowAbout(false)}
+              currentFile={playlist.currentIndex !== -1 ? playlist.playlist[playlist.currentIndex] : null}
+              videoElement={videoRef.current}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Shortcuts Modal */}
-        <ShortcutsModal
-          show={showShortcuts}
-          onClose={() => setShowShortcuts(false)}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showShortcuts && (
+          <Suspense fallback={null}>
+            <ShortcutsModal
+              show={showShortcuts}
+              onClose={() => setShowShortcuts(false)}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Memory Manager Modal */}
-        <MemoryManagerModal
-          show={showMemoryManager}
-          onLoadLoop={handleLoadLoop}
-          onClose={() => setShowMemoryManager(false)}
-          onClearThumbnails={() => {
-            playlist.clearThumbnails();
-            showFeedback(t('thumbnailCacheCleared', preferenceSettings.language || 'id'));
-          }}
-          repeatMode={playlist.repeatMode}
-          isShuffle={playlist.isShuffle}
-          isAudioNormalized={player.isAudioNormalized}
-          audioBoost={player.audioBoost}
-          eqGains={player.eqGains}
-          isEnhance={isEnhance}
-          isSuperRes={isSuperRes}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showMemoryManager && (
+          <Suspense fallback={null}>
+            <MemoryManagerModal
+              show={showMemoryManager}
+              onLoadLoop={handleLoadLoop}
+              onClose={() => setShowMemoryManager(false)}
+              onClearThumbnails={() => {
+                playlist.clearThumbnails();
+                showFeedback(t('thumbnailCacheCleared', preferenceSettings.language || 'id'));
+              }}
+              repeatMode={playlist.repeatMode}
+              isShuffle={playlist.isShuffle}
+              isAudioNormalized={player.isAudioNormalized}
+              audioBoost={player.audioBoost}
+              eqGains={player.eqGains}
+              isEnhance={isEnhance}
+              isSuperRes={isSuperRes}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Resume Overlay */}
         <ResumeOverlay
@@ -5526,14 +5547,18 @@ export default function App() {
         />
 
         {/* Network Stream Modal */}
-        <NetworkStreamModal 
-          show={showNetworkModal}
-          url={networkUrl}
-          onUrlChange={setNetworkUrl}
-          onSubmit={handleNetworkStream}
-          onCancel={() => setShowNetworkModal(false)}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showNetworkModal && (
+          <Suspense fallback={null}>
+            <NetworkStreamModal 
+              show={showNetworkModal}
+              url={networkUrl}
+              onUrlChange={setNetworkUrl}
+              onSubmit={handleNetworkStream}
+              onCancel={() => setShowNetworkModal(false)}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Download Error Modal */}
         {downloadErrorModal && downloadErrorModal.show && (
@@ -5572,206 +5597,236 @@ export default function App() {
         )}
 
         {/* Collection Modals */}
-        <SaveCollectionModal 
-          show={showSaveModal}
-          name={collectionName}
-          onNameChange={setCollectionName}
-          onSave={confirmSaveCollection}
-          onCancel={() => setShowSaveModal(false)}
-          isExportingJson={isExportingJson}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showSaveModal && (
+          <Suspense fallback={null}>
+            <SaveCollectionModal 
+              show={showSaveModal}
+              name={collectionName}
+              onNameChange={setCollectionName}
+              onSave={confirmSaveCollection}
+              onCancel={() => setShowSaveModal(false)}
+              isExportingJson={isExportingJson}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Add Marker Modal */}
-        <AddMarkerModal 
-          show={showMarkerInput}
-          time={pendingMarkerTime}
-          formatTime={formatTime}
-          label={markerInputLabel}
-          onLabelChange={setMarkerInputLabel}
-          onSubmit={confirmAddMarker}
-          onCancel={() => setShowMarkerInput(false)}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showMarkerInput && (
+          <Suspense fallback={null}>
+            <AddMarkerModal 
+              show={showMarkerInput}
+              time={pendingMarkerTime}
+              formatTime={formatTime}
+              label={markerInputLabel}
+              onLabelChange={setMarkerInputLabel}
+              onSubmit={confirmAddMarker}
+              onCancel={() => setShowMarkerInput(false)}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Add Loop Modal */}
-        <AddLoopModal 
-          show={showLoopInput}
-          start={player.repeatA || 0}
-          end={player.repeatB || 0}
-          formatTime={formatTime}
-          label={loopInputLabel}
-          onLabelChange={setLoopInputLabel}
-          onSubmit={confirmSaveLoop}
-          onCancel={() => setShowLoopInput(false)}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showLoopInput && (
+          <Suspense fallback={null}>
+            <AddLoopModal 
+              show={showLoopInput}
+              start={player.repeatA || 0}
+              end={player.repeatB || 0}
+              formatTime={formatTime}
+              label={loopInputLabel}
+              onLabelChange={setLoopInputLabel}
+              onSubmit={confirmSaveLoop}
+              onCancel={() => setShowLoopInput(false)}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Marker List Modal */}
-        <MarkerListModal 
-          show={showMarkerList}
-          markers={markers}
-          formatTime={formatTime}
-          onClose={() => setShowMarkerList(false)}
-          onSeek={(time) => {
-            if (videoRef.current) videoRef.current.currentTime = time;
-          }}
-          lang={preferenceSettings.language || 'id'}
-          onRemove={async (markerId) => {
-            if (!currentVideoIdRef.current) return;
-            const updated = markers.filter(m => m.id !== markerId);
-            setMarkers(updated);
-            if (preferenceSettings.saveMarkers) {
-              await dbService.saveMarkers(currentVideoIdRef.current, updated);
-            }
-          }}
-        />
+        {showMarkerList && (
+          <Suspense fallback={null}>
+            <MarkerListModal 
+              show={showMarkerList}
+              markers={markers}
+              formatTime={formatTime}
+              onClose={() => setShowMarkerList(false)}
+              onSeek={(time) => {
+                if (videoRef.current) videoRef.current.currentTime = time;
+              }}
+              lang={preferenceSettings.language || 'id'}
+              onRemove={async (markerId) => {
+                if (!currentVideoIdRef.current) return;
+                const updated = markers.filter(m => m.id !== markerId);
+                setMarkers(updated);
+                if (preferenceSettings.saveMarkers) {
+                  await dbService.saveMarkers(currentVideoIdRef.current, updated);
+                }
+              }}
+            />
+          </Suspense>
+        )}
 
         {/* Audio Settings Modal */}
-        <AudioSettingsModal
-          show={showAudioSettings}
-          onClose={() => setShowAudioSettings(false)}
-          audioBoost={player.audioBoost}
-          onAudioBoostChange={player.setAudioBoost}
-          eqGains={player.eqGains}
-          onEqChange={(i, v) => {
-            const newGains = [...player.eqGains];
-            newGains[i] = v;
-            player.setEqGains(newGains);
-          }}
-          isAudioNormalized={player.isAudioNormalized}
-          onToggleAudioNormalize={player.toggleAudioNormalize}
-          normalizeThreshold={player.normalizeThreshold}
-          onNormalizeThresholdChange={player.setNormalizeThreshold}
-          normalizeGain={player.normalizeGain}
-          onNormalizeGainChange={player.setNormalizeGain}
-          analyserRef={player.analyserRef}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showAudioSettings && (
+          <Suspense fallback={null}>
+            <AudioSettingsModal
+              show={showAudioSettings}
+              onClose={() => setShowAudioSettings(false)}
+              audioBoost={player.audioBoost}
+              onAudioBoostChange={player.setAudioBoost}
+              eqGains={player.eqGains}
+              onEqChange={(i, v) => {
+                const newGains = [...player.eqGains];
+                newGains[i] = v;
+                player.setEqGains(newGains);
+              }}
+              isAudioNormalized={player.isAudioNormalized}
+              onToggleAudioNormalize={player.toggleAudioNormalize}
+              normalizeThreshold={player.normalizeThreshold}
+              onNormalizeThresholdChange={player.setNormalizeThreshold}
+              normalizeGain={player.normalizeGain}
+              onNormalizeGainChange={player.setNormalizeGain}
+              analyserRef={player.analyserRef}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Settings Modal (Globally accessible from Player and Home) */}
-        <SettingsModal
-          show={showSubSettings}
-          subSettings={subtitles.subSettings}
-          appearanceSettings={appearanceSettings}
-          videoSettings={videoSettings}
-          preferenceSettings={preferenceSettings}
-          audioBoost={player.audioBoost}
-          onAudioBoostChange={player.setAudioBoost}
-          eqGains={player.eqGains}
-          onEqChange={(i, v) => {
-            const newGains = [...player.eqGains];
-            newGains[i] = v;
-            player.setEqGains(newGains);
-          }}
-          audioDelay={player.audioDelay}
-          onAudioDelayChange={player.setAudioDelay}
-          isAudioNormalized={player.isAudioNormalized}
-          onToggleAudioNormalize={player.toggleAudioNormalize}
-          normalizeThreshold={player.normalizeThreshold}
-          onNormalizeThresholdChange={player.setNormalizeThreshold}
-          normalizeGain={player.normalizeGain}
-          onNormalizeGainChange={player.setNormalizeGain}
-          isSwapChannels={player.isSwapChannels}
-          onToggleSwapChannels={() => player.setIsSwapChannels(prev => !prev)}
-          onSubSettingsChange={subtitles.setSubSettings}
-          onAppearanceSettingsChange={setAppearanceSettings}
-          onVideoSettingsChange={setVideoSettings}
-          onPreferenceSettingsChange={setPreferenceSettings}
-          onClose={() => setShowSubSettings(false)}
-          videoSizingMode={videoSizingMode}
-          onChangeVideoSizingMode={setVideoSizingMode}
-          isAmbientMode={isAmbientMode}
-          onToggleAmbientMode={() => {
-            const next = !isAmbientMode;
-            setIsAmbientMode(next);
-            showFeedback(next ? t('ambientOn', preferenceSettings.language || 'id') : t('ambientOff', preferenceSettings.language || 'id'));
-          }}
-          isFrameInterpolation={isFrameInterpolation}
-          onToggleFrameInterpolation={() => {
-            const next = !isFrameInterpolation;
-            setIsFrameInterpolation(next);
-            showFeedback(next ? t('interpolationOn', preferenceSettings.language || 'id') : t('interpolationOff', preferenceSettings.language || 'id'));
-          }}
-          interpolationEngine={interpolationEngine}
-          onChangeInterpolationEngine={setInterpolationEngine}
-          interpolationMode={interpolationMode}
-          onChangeInterpolationMode={setInterpolationMode}
-          mpvSettings={mpvSettings}
-          onChangeMpvSettings={(newSettings) => setMpvSettings(prev => ({ ...prev, ...newSettings }))}
-          onCheckMpvAvailable={handleCheckMpvAvailable}
-          onCheckVapourSynth={electron.checkVapourSynthStatus}
-          onLaunchMpv={handleLaunchMpv}
-          isMpvRunning={isMpvRunning}
-          currentVideoPath={player.videoSrc}
-          enableAIFeatures={enableAIFeatures}
-          onToggleAIFeatures={(enabled) => {
-            setEnableAIFeatures(enabled);
-            electron.setAIFeaturesEnabled(enabled);
-            if (!enabled) {
-              setShowAILive(false);
-            }
-          }}
-        />
+        {showSubSettings && (
+          <Suspense fallback={null}>
+            <SettingsModal
+              show={showSubSettings}
+              subSettings={subtitles.subSettings}
+              appearanceSettings={appearanceSettings}
+              videoSettings={videoSettings}
+              preferenceSettings={preferenceSettings}
+              audioBoost={player.audioBoost}
+              onAudioBoostChange={player.setAudioBoost}
+              eqGains={player.eqGains}
+              onEqChange={(i, v) => {
+                const newGains = [...player.eqGains];
+                newGains[i] = v;
+                player.setEqGains(newGains);
+              }}
+              audioDelay={player.audioDelay}
+              onAudioDelayChange={player.setAudioDelay}
+              isAudioNormalized={player.isAudioNormalized}
+              onToggleAudioNormalize={player.toggleAudioNormalize}
+              normalizeThreshold={player.normalizeThreshold}
+              onNormalizeThresholdChange={player.setNormalizeThreshold}
+              normalizeGain={player.normalizeGain}
+              onNormalizeGainChange={player.setNormalizeGain}
+              isSwapChannels={player.isSwapChannels}
+              onToggleSwapChannels={() => player.setIsSwapChannels(prev => !prev)}
+              onSubSettingsChange={subtitles.setSubSettings}
+              onAppearanceSettingsChange={setAppearanceSettings}
+              onVideoSettingsChange={setVideoSettings}
+              onPreferenceSettingsChange={setPreferenceSettings}
+              onClose={() => setShowSubSettings(false)}
+              videoSizingMode={videoSizingMode}
+              onChangeVideoSizingMode={setVideoSizingMode}
+              isAmbientMode={isAmbientMode}
+              onToggleAmbientMode={() => {
+                const next = !isAmbientMode;
+                setIsAmbientMode(next);
+                showFeedback(next ? t('ambientOn', preferenceSettings.language || 'id') : t('ambientOff', preferenceSettings.language || 'id'));
+              }}
+              isFrameInterpolation={isFrameInterpolation}
+              onToggleFrameInterpolation={() => {
+                const next = !isFrameInterpolation;
+                setIsFrameInterpolation(next);
+                showFeedback(next ? t('interpolationOn', preferenceSettings.language || 'id') : t('interpolationOff', preferenceSettings.language || 'id'));
+              }}
+              interpolationEngine={interpolationEngine}
+              onChangeInterpolationEngine={setInterpolationEngine}
+              interpolationMode={interpolationMode}
+              onChangeInterpolationMode={setInterpolationMode}
+              mpvSettings={mpvSettings}
+              onChangeMpvSettings={(newSettings) => setMpvSettings(prev => ({ ...prev, ...newSettings }))}
+              onCheckMpvAvailable={handleCheckMpvAvailable}
+              onCheckVapourSynth={electron.checkVapourSynthStatus}
+              onLaunchMpv={handleLaunchMpv}
+              isMpvRunning={isMpvRunning}
+              currentVideoPath={player.videoSrc}
+              enableAIFeatures={enableAIFeatures}
+              onToggleAIFeatures={(enabled) => {
+                setEnableAIFeatures(enabled);
+                electron.setAIFeaturesEnabled(enabled);
+                if (!enabled) {
+                  setShowAILive(false);
+                }
+              }}
+            />
+          </Suspense>
+        )}
       </div>
 
       </div>
 
       {/* AI Live Conversation / Discussion Overlay (SplitScreen Sidebar) */}
-      {enableAIFeatures && (
-        <AILiveCompanionModal
-          isOpen={showAILive && !showWebSniffer}
-          onClose={() => setShowAILive(false)}
-          isPinned={true}
-          videoRef={videoRef}
-          hasActiveVideo={!!player.videoSrc}
-          videoTitle={player.videoSrc ? (playlist.playlist[playlist.currentIndex]?.name || (currentMetadata?.title ? `${currentMetadata.title}` : 'Video Utama')) : ''}
-          currentTimeFormatted={formatTime(player.currentTime)}
-          durationFormatted={formatTime(videoRef.current?.duration || 0)}
-          currentSubtitleText={subtitles.subBrowserData.find(s => player.currentTime >= s.start && player.currentTime <= s.end)?.text || ''}
-          onSeekTo={(secs) => {
-            if (videoRef.current) {
-              videoRef.current.currentTime = secs;
-            }
-          }}
-          geminiApiKey={preferenceSettings.geminiApiKey}
-          lang={preferenceSettings.language || 'id'}
-          aiResponseLanguage={preferenceSettings.aiResponseLanguage}
-          aiMode={preferenceSettings.aiMode}
-          aiChatModel={preferenceSettings.aiChatModel}
-          aiLiveModel={preferenceSettings.aiLiveModel}
-          aiVoice={preferenceSettings.aiVoice}
-          aiTtsModel={preferenceSettings.aiTtsModel}
-          aiCustomPersona={preferenceSettings.aiCustomPersona}
-          aiLanguageStyle={preferenceSettings.aiLanguageStyle}
-          aiStyleInstruction={preferenceSettings.aiStyleInstruction}
-          aiPredictiveCaching={preferenceSettings.aiPredictiveCaching !== false}
-          aiPredictiveMs={preferenceSettings.aiPredictiveMs}
-          aiPredictiveStepMs={preferenceSettings.aiPredictiveStepMs}
-          onPreferenceSettingsChange={(newSettings) => setPreferenceSettings(prev => ({ ...prev, ...newSettings }))}
-          aiTemperature={preferenceSettings.aiTemperature}
-          aiMediaResolution={preferenceSettings.aiMediaResolution}
-          aiSafetySettings={preferenceSettings.aiSafetySettings}
-          aiThinkingLevel={preferenceSettings.aiThinkingLevel}
-          aiMaxOutputTokens={preferenceSettings.aiMaxOutputTokens}
-        />
+      {enableAIFeatures && (hasOpenedAILive || showAILive) && (
+        <Suspense fallback={null}>
+          <AILiveCompanionModal
+            isOpen={showAILive && !showWebSniffer}
+            onClose={() => setShowAILive(false)}
+            isPinned={true}
+            videoRef={videoRef}
+            hasActiveVideo={!!player.videoSrc}
+            videoTitle={player.videoSrc ? (playlist.playlist[playlist.currentIndex]?.name || (currentMetadata?.title ? `${currentMetadata.title}` : 'Video Utama')) : ''}
+            currentTimeFormatted={formatTime(player.currentTime)}
+            durationFormatted={formatTime(videoRef.current?.duration || 0)}
+            currentSubtitleText={subtitles.subBrowserData.find(s => player.currentTime >= s.start && player.currentTime <= s.end)?.text || ''}
+            onSeekTo={(secs) => {
+              if (videoRef.current) {
+                videoRef.current.currentTime = secs;
+              }
+            }}
+            geminiApiKey={preferenceSettings.geminiApiKey}
+            lang={preferenceSettings.language || 'id'}
+            aiResponseLanguage={preferenceSettings.aiResponseLanguage}
+            aiMode={preferenceSettings.aiMode}
+            aiChatModel={preferenceSettings.aiChatModel}
+            aiLiveModel={preferenceSettings.aiLiveModel}
+            aiVoice={preferenceSettings.aiVoice}
+            aiTtsModel={preferenceSettings.aiTtsModel}
+            aiCustomPersona={preferenceSettings.aiCustomPersona}
+            aiLanguageStyle={preferenceSettings.aiLanguageStyle}
+            aiStyleInstruction={preferenceSettings.aiStyleInstruction}
+            aiPredictiveCaching={preferenceSettings.aiPredictiveCaching !== false}
+            aiPredictiveMs={preferenceSettings.aiPredictiveMs}
+            aiPredictiveStepMs={preferenceSettings.aiPredictiveStepMs}
+            onPreferenceSettingsChange={(newSettings) => setPreferenceSettings(prev => ({ ...prev, ...newSettings }))}
+            aiTemperature={preferenceSettings.aiTemperature}
+            aiMediaResolution={preferenceSettings.aiMediaResolution}
+            aiSafetySettings={preferenceSettings.aiSafetySettings}
+            aiThinkingLevel={preferenceSettings.aiThinkingLevel}
+            aiMaxOutputTokens={preferenceSettings.aiMaxOutputTokens}
+          />
+        </Suspense>
       )}
 
 
     {/* Web Sniffer Modal */}
-    <WebSnifferModal
-      show={showWebSniffer}
-      initialUrl={snifferInitialUrl}
-      onClearInitialUrl={() => setSnifferInitialUrl(null)}
-      onClose={() => {
-        setShowWebSniffer(false);
-        setSnifferInitialUrl(null);
-      }}
-      onPlay={handlePlayFromSniffer}
-      getIpcRenderer={getIpcRenderer}
-      logToMain={logToMain}
-      lang={preferenceSettings.language || 'id'}
-    />
+    {(hasOpenedSniffer || showWebSniffer) && (
+      <Suspense fallback={null}>
+        <WebSnifferModal
+          show={showWebSniffer}
+          initialUrl={snifferInitialUrl}
+          onClearInitialUrl={() => setSnifferInitialUrl(null)}
+          onClose={() => {
+            setShowWebSniffer(false);
+            setSnifferInitialUrl(null);
+          }}
+          onPlay={handlePlayFromSniffer}
+          getIpcRenderer={getIpcRenderer}
+          logToMain={logToMain}
+          lang={preferenceSettings.language || 'id'}
+        />
+      </Suspense>
+    )}
     </div>
   </div>
   );

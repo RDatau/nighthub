@@ -140,7 +140,13 @@ const { finished } = require('stream/promises');
 const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
-const { ElectronBlocker } = require('@ghostery/adblocker-electron');
+let _cachedElectronBlocker = null;
+function getElectronBlocker() {
+  if (!_cachedElectronBlocker) {
+    ({ ElectronBlocker: _cachedElectronBlocker } = require('@ghostery/adblocker-electron'));
+  }
+  return _cachedElectronBlocker;
+}
 
 // --- LOCAL CACHING PROXY SERVER ---
 let proxyPort = 0;
@@ -405,7 +411,13 @@ proxyServer.listen(0, '127.0.0.1', () => {
 });
 
 // --- LOCAL AI API SERVER (FOR GEMINI / TTS / LIVE COMMENT IN ELECTRON PACKAGED EXE) ---
-const { GoogleGenAI, Modality } = require('@google/genai');
+let _cachedGenAIModule = null;
+function getGenAIModule() {
+  if (!_cachedGenAIModule) {
+    _cachedGenAIModule = require('@google/genai');
+  }
+  return _cachedGenAIModule;
+}
 
 const aiSafetySettings = [
   { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
@@ -504,6 +516,7 @@ async function executeWithKeyRotation(customKeyInput, operation, options = {}) {
     const activeKey = keyObj?.key || allKeys[0];
     const keyIndex = keyObj?.index ?? 0;
 
+    const { GoogleGenAI } = getGenAIModule();
     const ai = new GoogleGenAI({
       apiKey: activeKey,
       httpOptions: {
@@ -541,6 +554,7 @@ function getElectronGenAI(customKey) {
   if (!keyToUse) {
     throw new Error('GEMINI_API_KEY environment variable is missing and no custom key was provided.');
   }
+  const { GoogleGenAI } = getGenAIModule();
   return new GoogleGenAI({
     apiKey: keyToUse,
     httpOptions: {
@@ -609,7 +623,7 @@ aiApiApp.post('/api/ai/tts', async (req, res) => {
         model: primaryModel,
         contents: [{ parts: [{ text: `Speak this text: "${cleanText}".` }] }],
         config: {
-          responseModalities: [Modality.AUDIO],
+          responseModalities: [getGenAIModule().Modality.AUDIO],
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: { voiceName },
@@ -629,7 +643,7 @@ aiApiApp.post('/api/ai/tts', async (req, res) => {
           model: 'gemini-2.5-flash',
           contents: [{ parts: [{ text: `Speak this text: "${cleanText}".` }] }],
           config: {
-            responseModalities: [Modality.AUDIO],
+            responseModalities: [getGenAIModule().Modality.AUDIO],
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName },
@@ -793,7 +807,7 @@ aiApiApp.post('/api/ai/live-comment', async (req, res) => {
           model: ttsPrimaryModel,
           contents: [{ parts: [{ text: `Speak this text: "${cleanReply}".` }] }],
           config: {
-            responseModalities: [Modality.AUDIO],
+            responseModalities: [getGenAIModule().Modality.AUDIO],
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName },
@@ -813,7 +827,7 @@ aiApiApp.post('/api/ai/live-comment', async (req, res) => {
             model: 'gemini-2.5-flash',
             contents: [{ parts: [{ text: `Speak this text: "${cleanReply}".` }] }],
             config: {
-              responseModalities: [Modality.AUDIO],
+              responseModalities: [getGenAIModule().Modality.AUDIO],
               speechConfig: {
                 voiceConfig: {
                   prebuiltVoiceConfig: { voiceName },
@@ -893,6 +907,7 @@ wss.on('connection', (clientWs) => {
           const activeKey = keyObj?.key || allKeys[0] || process.env.GEMINI_API_KEY || '';
 
           try {
+            const { GoogleGenAI, Modality } = getGenAIModule();
             const ai = new GoogleGenAI({
               apiKey: activeKey,
               httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -2526,19 +2541,36 @@ function applyEngineBlocker(blocker) {
   }
 }
 
-// 1. Initial quick load on startup (using cached engine if available, or lightweight whitelist)
-if (fs.existsSync(adblockEnginePath)) {
-  ElectronBlocker.fromLists(customFetch, adblockFilterLists, {
-    path: adblockEnginePath,
-    read: fs.promises.readFile,
-    write: fs.promises.writeFile,
-  }).then(applyEngineBlocker).catch(err => {
-    logStream(`[AdBlock] Failed to load cached engine: ${err.message}`);
-  });
-} else {
-  ElectronBlocker.fromLists(customFetch, ['custom:whitelist']).then(applyEngineBlocker).catch(err => {
-    logStream(`[AdBlock] Failed to init initial whitelist blocker: ${err.message}`);
-  });
+// 1. On-demand AdBlock initialization (deferred until Web Sniffer or AdBlock controls are used)
+let adblockInitStarted = false;
+let adblockBgUpdateScheduled = false;
+
+function ensureAdblockInitialized(scheduleBgUpdate = true) {
+  if (!adblockInitStarted) {
+    adblockInitStarted = true;
+    const ElectronBlocker = getElectronBlocker();
+    if (fs.existsSync(adblockEnginePath)) {
+      ElectronBlocker.fromLists(customFetch, adblockFilterLists, {
+        path: adblockEnginePath,
+        read: fs.promises.readFile,
+        write: fs.promises.writeFile,
+      }).then(applyEngineBlocker).catch(err => {
+        logStream(`[AdBlock] Failed to load cached engine: ${err.message}`);
+      });
+    } else {
+      ElectronBlocker.fromLists(customFetch, ['custom:whitelist']).then(applyEngineBlocker).catch(err => {
+        logStream(`[AdBlock] Failed to init initial whitelist blocker: ${err.message}`);
+      });
+    }
+  }
+  if (scheduleBgUpdate && !adblockBgUpdateScheduled) {
+    adblockBgUpdateScheduled = true;
+    setTimeout(() => {
+      if (openWindows.length > 0) {
+        updateAdblockEngineInBackground();
+      }
+    }, 2500);
+  }
 }
 
 function getAdblockLibraryInfo() {
@@ -2647,6 +2679,7 @@ async function updateAdblockEngineInBackground(options = {}) {
 
   const tempEnginePath = path.join(app.getPath('userData'), `adblocker-engine-temp-${Date.now()}.bin`);
   try {
+    const ElectronBlocker = getElectronBlocker();
     const newBlocker = await ElectronBlocker.fromLists(fetchWithSignal, adblockFilterLists, {
       path: tempEnginePath,
       read: fs.promises.readFile,
@@ -2934,14 +2967,8 @@ function createWindow (initialVideoPath = null) {
     win.loadURL('http://localhost:3000');
   }
 
-  startBackgroundWorker(); // Spawn background worker when window is created
-
-  // Trigger adblock library update strictly in background while main window is open
-  setTimeout(() => {
-    if (openWindows.length > 0) {
-      updateAdblockEngineInBackground();
-    }
-  }, 2500);
+  // Background utility worker and AdBlock engine are deferred until actually needed
+  // (worker.cjs is currently a no-op stub, and AdBlock initializes when Web Sniffer opens).
 
   
   // --- NEW FEATURE: HARDWARE API PERMISSIONS ---
@@ -2955,11 +2982,7 @@ function createWindow (initialVideoPath = null) {
     return false;
   });
 
-  createMenuView();
-  createSuggestionsView();
-  createFindView();
-  createPasswordsView();
-  createWebContextMenuView(win);
+  // Sniffer popup BrowserWindows are created lazily on first use (saves 5 Chromium renderer processes at startup).
 
   // Reset zoom factor to default to fix any previously locked zoom states
   win.webContents.on('did-finish-load', () => {
@@ -3414,6 +3437,30 @@ function showWebContextMenu(win, view, params, template) {
   webContextMenuView.focus();
 }
 
+function sendToPopupWhenReady(popupWin, channel, payload) {
+  if (!popupWin || popupWin.isDestroyed() || !popupWin.webContents) return;
+  const wc = popupWin.webContents;
+  if (!wc.isLoading()) {
+    wc.send(channel, payload);
+    return;
+  }
+  if (!popupWin._pendingIpc) {
+    popupWin._pendingIpc = new Map();
+  }
+  popupWin._pendingIpc.set(channel, payload);
+  if (!popupWin._hasPendingFlushListener) {
+    popupWin._hasPendingFlushListener = true;
+    wc.once('did-finish-load', () => {
+      popupWin._hasPendingFlushListener = false;
+      if (popupWin.isDestroyed() || !popupWin._pendingIpc) return;
+      for (const [ch, data] of popupWin._pendingIpc.entries()) {
+        popupWin.webContents.send(ch, data);
+      }
+      popupWin._pendingIpc.clear();
+    });
+  }
+}
+
 function showFindView() {
   if (!findView || findView.isDestroyed()) {
     createFindView();
@@ -3434,7 +3481,7 @@ function showFindView() {
     } else {
       findView.focus();
     }
-    findView.webContents.send('focus-input', { lang: currentLanguage });
+    sendToPopupWhenReady(findView, 'focus-input', { lang: currentLanguage });
   }
 }
 
@@ -5071,6 +5118,7 @@ function createSnifferWindow(win, url, bounds, tabId = 'default', background = f
 ipcMain.on('open-sniffer-browser', (event, url, bounds, tabId = 'default', background = false, isTabSwitch = false) => {
   const win = getWindowFromEvent(event);
   if (win) win.isSnifferOpen = true;
+  ensureAdblockInitialized(true);
   createSnifferWindow(win, url, bounds, tabId, background, isTabSwitch);
 });
 
@@ -5221,7 +5269,7 @@ ipcMain.on('show-search-engine-menu', (event, { currentEngine, bounds }) => {
   
   menuView.setBounds({ x, y, width: menuWidth, height: menuHeight });
   menuView.show();
-  menuView.webContents.send('show-menu', { engine: currentEngine, lang: currentLanguage });
+  sendToPopupWhenReady(menuView, 'show-menu', { engine: currentEngine, lang: currentLanguage });
   menuView.focus();
 });
 
@@ -5314,7 +5362,7 @@ ipcMain.on('show-suggestions-menu', (event, { bounds, url, searchEngine, webHist
     if (!suggestionsView.isVisible()) {
       suggestionsView.showInactive();
     }
-    suggestionsView.webContents.send('update-suggestions', { url, searchEngine, webHistory, lang });
+    sendToPopupWhenReady(suggestionsView, 'update-suggestions', { url, searchEngine, webHistory, lang });
   }
 });
 
@@ -5361,7 +5409,7 @@ ipcMain.on('show-passwords-menu', (event, { bounds, url, lang }) => {
     if (!passwordsView.isVisible()) {
       passwordsView.show();
     }
-    passwordsView.webContents.send('show-passwords-menu-data', { url, lang, isAutofillTrigger: false });
+    sendToPopupWhenReady(passwordsView, 'show-passwords-menu-data', { url, lang, isAutofillTrigger: false });
     passwordsView.focus();
   }
 });
@@ -5391,7 +5439,7 @@ ipcMain.on('request-autofill-popup', (event, { bounds, url }) => {
 
   if (passwordsView && !passwordsView.isDestroyed()) {
     passwordsView.setAlwaysOnTop(true, 'screen-saver');
-    passwordsView.webContents.send('show-passwords-menu-data', { 
+    sendToPopupWhenReady(passwordsView, 'show-passwords-menu-data', { 
       url, 
       lang: currentLanguage, 
       isAutofillTrigger: true,
@@ -5451,7 +5499,7 @@ ipcMain.on('trigger-edit-password', (event, { credential, bounds }) => {
     } else {
       passwordsView.show();
     }
-    passwordsView.webContents.send('show-edit-form', { credential });
+    sendToPopupWhenReady(passwordsView, 'show-edit-form', { credential });
     passwordsView.focus();
   }
 });
@@ -5925,6 +5973,10 @@ ipcMain.on('set-main-player-referer', (event, referer) => {
 ipcMain.on('set-adblock-enabled', (event, enabled) => {
   adBlockEnabled = enabled;
   logStream(`AdBlock set to: ${enabled}`);
+  if (enabled && !adblockInitStarted) {
+    ensureAdblockInitialized(false);
+    return;
+  }
   if (engineBlocker) {
     try {
       if (enabled) {

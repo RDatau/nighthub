@@ -1,4 +1,4 @@
-import {StrictMode} from 'react';
+import {StrictMode, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import { Buffer } from 'buffer';
 
@@ -23,58 +23,38 @@ if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
 }
 
 window.Buffer = window.Buffer || Buffer;
-import App from './App.tsx';
-import { SearchEngineMenu } from './components/SearchEngineMenu.tsx';
-import { SearchSuggestionsDropdown } from './components/SearchSuggestionsDropdown.tsx';
-import { PasswordsMenu } from './components/PasswordsMenu.tsx';
-import { PasswordPromptMenu } from './components/PasswordPromptMenu.tsx';
-import { FindInPage } from './components/FindInPage.tsx';
-import { WebContextMenu } from './components/WebContextMenu.tsx';
 import './index.css';
+
+const App = lazy(() => import('./App.tsx'));
+const SearchEngineMenu = lazy(() => import('./components/SearchEngineMenu.tsx').then(m => ({ default: m.SearchEngineMenu })));
+const SearchSuggestionsDropdown = lazy(() => import('./components/SearchSuggestionsDropdown.tsx').then(m => ({ default: m.SearchSuggestionsDropdown })));
+const PasswordsMenu = lazy(() => import('./components/PasswordsMenu.tsx').then(m => ({ default: m.PasswordsMenu })));
+const PasswordPromptMenu = lazy(() => import('./components/PasswordPromptMenu.tsx').then(m => ({ default: m.PasswordPromptMenu })));
+const FindInPage = lazy(() => import('./components/FindInPage.tsx').then(m => ({ default: m.FindInPage })));
+const WebContextMenu = lazy(() => import('./components/WebContextMenu.tsx').then(m => ({ default: m.WebContextMenu })));
 
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view');
 
+let rootElement = <App />;
 if (view === 'search-menu') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <SearchEngineMenu />
-    </StrictMode>,
-  );
+  rootElement = <SearchEngineMenu />;
 } else if (view === 'search-suggestions') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <SearchSuggestionsDropdown />
-    </StrictMode>,
-  );
+  rootElement = <SearchSuggestionsDropdown />;
 } else if (view === 'passwords-menu') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <PasswordsMenu />
-    </StrictMode>,
-  );
+  rootElement = <PasswordsMenu />;
 } else if (view === 'password-prompt') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <PasswordPromptMenu />
-    </StrictMode>,
-  );
+  rootElement = <PasswordPromptMenu />;
 } else if (view === 'find-in-page') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <FindInPage />
-    </StrictMode>,
-  );
+  rootElement = <FindInPage />;
 } else if (view === 'web-context-menu') {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <WebContextMenu />
-    </StrictMode>,
-  );
-} else {
-  createRoot(document.getElementById('root')!).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  );
+  rootElement = <WebContextMenu />;
 }
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <Suspense fallback={null}>
+      {rootElement}
+    </Suspense>
+  </StrictMode>,
+);

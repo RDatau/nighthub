@@ -5,7 +5,7 @@ import {
   Sparkles, SlidersHorizontal, Trash2, Volume2, 
   Subtitles, Monitor, ListMusic, Plus
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { t, Language } from '../services/i18n';
 import { 
   DEFAULT_COMMANDS, 

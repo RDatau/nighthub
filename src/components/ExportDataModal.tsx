@@ -6,7 +6,7 @@ import {
   Eye, EyeOff, Check, Loader2, AlertCircle, FileText,
   ShieldCheck, Lock, Unlock
 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion } from 'motion/react';
 import { dbService, SavedLoop, VideoMarker, SavedCollection, Bookmark, WebHistoryItem, SavedCredential, VideoHistoryItem } from '../services/db';
 import { getLocalDateString } from '../services/fileUtils';
 import { Language, t } from '../services/i18n';
