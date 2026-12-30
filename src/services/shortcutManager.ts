@@ -331,12 +331,6 @@ export const DEFAULT_COMMANDS: CommandDefinition[] = [
     category: 'display',
     defaultKeys: [],
   },
-  {
-    id: 'toggleFrameInterpolation',
-    nameKey: 'shortcutToggleFrameInterpolation',
-    category: 'display',
-    defaultKeys: [],
-  },
 
   // ==========================================
   // 5. A-B Repeat, Penanda & Trim (Markers)

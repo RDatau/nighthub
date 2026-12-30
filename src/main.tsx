@@ -1,6 +1,5 @@
 import {StrictMode, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
-import { Buffer } from 'buffer';
 
 // Ensure window.fetch has both a getter and setter to prevent "Cannot set property fetch of #<Window> which has only a getter"
 if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
@@ -22,7 +21,6 @@ if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
   } catch (_) {}
 }
 
-window.Buffer = window.Buffer || Buffer;
 import './index.css';
 
 const App = lazy(() => import('./App.tsx'));

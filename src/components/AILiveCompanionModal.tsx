@@ -249,6 +249,16 @@ export function AILiveCompanionModal({
   aiMaxOutputTokens,
 }: AILiveCompanionModalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  useEffect(() => {
+    try {
+      if ((window as any).require) {
+        const { ipcRenderer } = (window as any).require('electron');
+        if (ipcRenderer) {
+          ipcRenderer.invoke('ensure-ai-server').catch(() => {});
+        }
+      }
+    } catch {}
+  }, []);
   const [inputText, setInputText] = useState('');
   const [activeMode, setActiveMode] = useState<'chat' | 'live_call'>(aiMode || 'chat');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
@@ -661,6 +671,14 @@ Instruksi Perilaku Live Call:
 
         let connectedViaWs = false;
         try {
+          try {
+            if ((window as any).require) {
+              const { ipcRenderer } = (window as any).require('electron');
+              if (ipcRenderer) {
+                await ipcRenderer.invoke('ensure-ai-server');
+              }
+            }
+          } catch {}
           const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
           const host = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || !window.location.hostname)
             ? '127.0.0.1:3000'

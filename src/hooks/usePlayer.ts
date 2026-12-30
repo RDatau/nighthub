@@ -1,7 +1,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import mpegts from 'mpegts.js';
-import Hls from 'hls.js';
+import type mpegts from 'mpegts.js';
+import type Hls from 'hls.js';
 import { dbService, PlayerSettings, VideoMarker, SavedLoop } from '../services/db';
 import { t, Language } from '../services/i18n';
 
@@ -425,76 +425,104 @@ export const usePlayer = (videoRef: React.RefObject<HTMLVideoElement | null>, in
             return;
           }
 
-          if (Hls.isSupported()) {
-            try {
-              const hls = new Hls({
-                maxMaxBufferLength: 30, // Limit buffer size to be super responsive
-                enableWorker: true,
-                lowLatencyMode: true,
-              });
-              hls.loadSource(videoSrc);
-              hls.attachMedia(videoRef.current);
-              hls.on(Hls.Events.MANIFEST_PARSED, () => {
-                if (isPlaying && videoRef.current) {
-                  videoRef.current.play().catch(() => {});
-                }
-              });
-              hls.on(Hls.Events.ERROR, (_event, data) => {
-                if (data.fatal) {
-                  switch (data.type) {
-                    case Hls.ErrorTypes.NETWORK_ERROR:
-                      console.warn('Fatal HLS network error, attempting reload...', data);
-                      hls.startLoad();
-                      break;
-                    case Hls.ErrorTypes.MEDIA_ERROR:
-                      console.warn('Fatal HLS media error, recovering...', data);
-                      hls.recoverMediaError();
-                      break;
-                    default:
-                      console.error('Fatal unrecoverable HLS error:', data);
-                      hls.destroy();
-                      setVideoError(t('streamUnreachable', currentLanguage));
-                      setIsPlaying(false);
-                      break;
+          import('hls.js').then(({ default: Hls }) => {
+            if (isCancelled || !videoRef.current) return;
+            if (Hls.isSupported()) {
+              try {
+                const hls = new Hls({
+                  maxMaxBufferLength: 30, // Limit buffer size to be super responsive
+                  enableWorker: true,
+                  lowLatencyMode: true,
+                });
+                hls.loadSource(videoSrc);
+                hls.attachMedia(videoRef.current);
+                hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                  if (isPlaying && videoRef.current) {
+                    videoRef.current.play().catch(() => {});
                   }
+                });
+                hls.on(Hls.Events.ERROR, (_event, data) => {
+                  if (data.fatal) {
+                    switch (data.type) {
+                      case Hls.ErrorTypes.NETWORK_ERROR:
+                        console.warn('Fatal HLS network error, attempting reload...', data);
+                        hls.startLoad();
+                        break;
+                      case Hls.ErrorTypes.MEDIA_ERROR:
+                        console.warn('Fatal HLS media error, recovering...', data);
+                        hls.recoverMediaError();
+                        break;
+                      default:
+                        console.error('Fatal unrecoverable HLS error:', data);
+                        hls.destroy();
+                        setVideoError(t('streamUnreachable', currentLanguage));
+                        setIsPlaying(false);
+                        break;
+                    }
+                  }
+                });
+                hlsPlayerRef.current = hls;
+              } catch (e) {
+                console.error("Hls error", e);
+                if (videoRef.current) {
+                  videoRef.current.src = videoSrc;
+                  videoRef.current.load();
+                  if (isPlaying) videoRef.current.play().catch(() => {});
                 }
+              }
+            } else if (videoRef.current) {
+              videoRef.current.src = videoSrc;
+              videoRef.current.load();
+              if (isPlaying) videoRef.current.play().catch(() => {});
+            }
+          }).catch((e) => {
+            console.error("Failed to load hls.js", e);
+            if (!isCancelled && videoRef.current) {
+              videoRef.current.src = videoSrc;
+              videoRef.current.load();
+              if (isPlaying) videoRef.current.play().catch(() => {});
+            }
+          });
+        });
+      } else if (videoSrc.endsWith('.ts') || videoSrc.includes('.ts?')) {
+        import('mpegts.js').then(({ default: mpegts }) => {
+          if (isCancelled || !videoRef.current) return;
+          if (mpegts.isSupported()) {
+            try {
+              const player = mpegts.createPlayer({
+                type: 'mse',
+                isLive: false,
+                url: videoSrc,
               });
-              hlsPlayerRef.current = hls;
+              player.attachMediaElement(videoRef.current);
+              player.load();
+              mpegtsPlayerRef.current = player;
+              if (isPlaying && videoRef.current) {
+                videoRef.current.play().catch(() => {});
+              }
             } catch (e) {
-              console.error("Hls error", e);
-              if (videoRef.current) {
-                videoRef.current.src = videoSrc;
-                videoRef.current.load();
-                if (isPlaying) videoRef.current.play().catch(() => {});
+              console.error("mpegts error", e);
+              videoRef.current.src = videoSrc;
+              videoRef.current.load();
+              if (isPlaying && videoRef.current) {
+                videoRef.current.play().catch(() => {});
               }
             }
-          } else if (videoRef.current) {
+          } else {
+            videoRef.current.src = videoSrc;
+            videoRef.current.load();
+            if (isPlaying && videoRef.current) {
+              videoRef.current.play().catch(() => {});
+            }
+          }
+        }).catch((e) => {
+          console.error("Failed to load mpegts.js", e);
+          if (!isCancelled && videoRef.current) {
             videoRef.current.src = videoSrc;
             videoRef.current.load();
             if (isPlaying) videoRef.current.play().catch(() => {});
           }
         });
-      } else if ((videoSrc.endsWith('.ts') || videoSrc.includes('.ts?')) && mpegts.isSupported()) {
-        try {
-          const player = mpegts.createPlayer({
-            type: 'mse',
-            isLive: false,
-            url: videoSrc,
-          });
-          player.attachMediaElement(videoRef.current);
-          player.load();
-          mpegtsPlayerRef.current = player;
-          if (isPlaying && videoRef.current) {
-            videoRef.current.play().catch(() => {});
-          }
-        } catch (e) {
-          console.error("mpegts error", e);
-          videoRef.current.src = videoSrc;
-          videoRef.current.load();
-          if (isPlaying && videoRef.current) {
-            videoRef.current.play().catch(() => {});
-          }
-        }
       } else {
         videoRef.current.src = videoSrc;
         videoRef.current.load();

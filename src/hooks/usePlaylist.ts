@@ -1,8 +1,6 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { dbService } from '../services/db';
-import * as mm from 'music-metadata-browser';
-import jsmediatags from 'jsmediatags';
 import { useElectron } from './useElectron';
 import { isAudioMedia } from '../services/mediaUtils';
 
@@ -173,9 +171,15 @@ export const usePlaylist = () => {
         }
       }
       
+      if (typeof window !== 'undefined' && typeof (window as any).Buffer === 'undefined') {
+        const { Buffer } = await import('buffer');
+        (window as any).Buffer = Buffer;
+      }
+      const mm = await import('music-metadata-browser');
       const metadata = await mm.parseBlob(blobToParse);
       
       try {
+        const { default: jsmediatags } = await import('jsmediatags');
         const lyrics = await new Promise<string | undefined>((resolveLyrics) => {
           jsmediatags.read(blobToParse as any, {
             onSuccess: function(tag: any) {

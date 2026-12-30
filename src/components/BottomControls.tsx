@@ -3,13 +3,13 @@ import {
   Play, Pause, Square, Volume2, VolumeX, Shuffle, Repeat, Repeat1, 
   BookmarkPlus, MapPin, Gauge, MessageSquare, Maximize, Minimize, PictureInPicture2,
   Save, List, Trash2, X, Plus, Activity, Pencil, Check, Sliders, AudioLines, Sparkles, Cpu,
-  ArrowLeftRight, GripHorizontal, Home, Monitor, SunMedium, Layers,
+  ArrowLeftRight, GripHorizontal, Home, Monitor, SunMedium,
   Scissors, RotateCcw, Download, ChevronRight,
   Target, Zap,
   MoreHorizontal, SlidersHorizontal
 } from 'lucide-react';
 
-import mpegts from 'mpegts.js';
+import type mpegts from 'mpegts.js';
 import { motion, useDragControls } from 'motion/react';
 import { t } from '../services/i18n';
 import { matchesCommand } from '../services/shortcutManager';
@@ -81,8 +81,6 @@ export const BottomControls = ({
   onToggleSuperRes,
   isAmbientMode = true,
   onToggleAmbientMode,
-  isFrameInterpolation = false,
-  onToggleFrameInterpolation,
   setRepeatA,
   setRepeatB,
   repeatEnabled,
@@ -113,7 +111,6 @@ export const BottomControls = ({
   lang = 'id',
   videoSizingMode = 'contain',
   onChangeVideoSizingMode,
-  interpolationEngine = 'canvas_light',
   onExportTrimSegment,
   isExportingTrim = false,
   trimExportStatus = 'idle',
@@ -323,27 +320,42 @@ export const BottomControls = ({
   useEffect(() => {
     if (!previewVideoRef?.current) return;
 
+    let isCancelled = false;
+
     if (mpegtsPreviewPlayerRef.current) {
       mpegtsPreviewPlayerRef.current.destroy();
       mpegtsPreviewPlayerRef.current = null;
     }
 
     if (videoSrc && hoverProgress !== null) {
-      if ((videoSrc.endsWith('.ts') || videoSrc.includes('.ts?')) && mpegts.isSupported()) {
-        try {
-          const player = mpegts.createPlayer({
-            type: 'mse',
-            isLive: false,
-            url: videoSrc,
-          });
-          player.attachMediaElement(previewVideoRef.current);
-          player.load();
-          mpegtsPreviewPlayerRef.current = player;
-        } catch (e) {
-          console.error("mpegts preview error", e);
+      if (videoSrc.endsWith('.ts') || videoSrc.includes('.ts?')) {
+        import('mpegts.js').then(({ default: mpegtsLib }) => {
+          if (isCancelled || !previewVideoRef.current) return;
+          if (mpegtsLib.isSupported()) {
+            try {
+              const player = mpegtsLib.createPlayer({
+                type: 'mse',
+                isLive: false,
+                url: videoSrc,
+              });
+              player.attachMediaElement(previewVideoRef.current);
+              player.load();
+              mpegtsPreviewPlayerRef.current = player;
+            } catch (e) {
+              console.error("mpegts preview error", e);
+              previewVideoRef.current.src = videoSrc;
+              previewVideoRef.current.load();
+            }
+          } else {
+            previewVideoRef.current.src = videoSrc;
+            previewVideoRef.current.load();
+          }
+        }).catch((e) => {
+          if (isCancelled || !previewVideoRef.current) return;
+          console.error("Failed to load mpegts.js for preview", e);
           previewVideoRef.current.src = videoSrc;
           previewVideoRef.current.load();
-        }
+        });
       } else {
         previewVideoRef.current.src = videoSrc;
         previewVideoRef.current.load();
@@ -354,6 +366,7 @@ export const BottomControls = ({
     }
 
     return () => {
+      isCancelled = true;
       if (mpegtsPreviewPlayerRef.current) {
         mpegtsPreviewPlayerRef.current.destroy();
         mpegtsPreviewPlayerRef.current = null;
@@ -1176,7 +1189,7 @@ export const BottomControls = ({
             <div className="relative flex items-center shrink-0" ref={enhanceMenuRef}>
               <button 
                 onClick={(e) => { e.stopPropagation(); setShowEnhanceMenu(!showEnhanceMenu); }} 
-                className={`flex items-center justify-center p-1.5 sm:p-2 rounded-full transition-all focus:outline-none cursor-pointer ${showEnhanceMenu || isEnhance || isSuperRes || isAmbientMode || isFrameInterpolation ? 'bg-orange-500/20 dark:bg-amber-500/20 text-orange-600 dark:text-amber-500 shadow-[rgba(249,115,22,)] dark:shadow-[rgba(245,158,11,)]' : 'bg-black/5 dark:bg-white/5 text-zinc-700 dark:text-zinc-300 hover:bg-orange-500/10 dark:hover:bg-amber-500/10 hover:text-orange-600 dark:hover:text-amber-500'}`} 
+                className={`flex items-center justify-center p-1.5 sm:p-2 rounded-full transition-all focus:outline-none cursor-pointer ${showEnhanceMenu || isEnhance || isSuperRes || isAmbientMode ? 'bg-orange-500/20 dark:bg-amber-500/20 text-orange-600 dark:text-amber-500 shadow-[rgba(249,115,22,)] dark:shadow-[rgba(245,158,11,)]' : 'bg-black/5 dark:bg-white/5 text-zinc-700 dark:text-zinc-300 hover:bg-orange-500/10 dark:hover:bg-amber-500/10 hover:text-orange-600 dark:hover:text-amber-500'}`} 
                 title={lang === 'id' ? 'Menu Efek Video' : 'Video Effects Menu'}
               >
                 <Sparkles size={16} className="sm:w-[18px] sm:h-[18px]" />
@@ -1188,22 +1201,6 @@ export const BottomControls = ({
                     <span className="text-[10px] font-bold text-orange-600 dark:text-amber-500 uppercase tracking-wider">{lang === 'id' ? 'Menu Video' : 'Video Menu'}</span>
                     <button onClick={() => setShowEnhanceMenu(false)} className="text-zinc-500 hover:text-orange-600 dark:hover:text-amber-500 transition-colors"><X size={12}/></button>
                   </div>
-                  
-                  <button
-                    onClick={() => { onToggleFrameInterpolation && onToggleFrameInterpolation(); }}
-                    className={`flex items-center justify-between px-3 py-2 text-xs font-bold transition-all rounded-lg cursor-pointer ${isFrameInterpolation ? 'text-orange-600 dark:text-amber-500 bg-orange-500/10 dark:bg-amber-500/10' : 'text-zinc-700 dark:text-zinc-300 hover:bg-orange-500/10 dark:hover:bg-amber-500/10 hover:text-orange-600 dark:hover:text-amber-500'}`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Layers size={16} className={isFrameInterpolation ? 'text-orange-600 dark:text-amber-500' : 'text-zinc-400 dark:text-zinc-500'} />
-                      <div className="flex flex-col text-left">
-                        <span>{lang === 'id' ? 'Interpolasi Frame' : 'Frame Interpolation'}</span>
-                        <span className="text-[10px] font-normal opacity-75">
-                          {lang === 'id' ? 'Metode Ringan (60 FPS)' : 'Light Method (60 FPS)'}
-                        </span>
-                      </div>
-                    </div>
-                    {isFrameInterpolation && <Check size={14} />}
-                  </button>
 
                   <button
                     onClick={() => { onToggleAmbientMode && onToggleAmbientMode(); }}
@@ -1659,20 +1656,6 @@ export const BottomControls = ({
                               <span>{lang === 'id' ? 'Mode Ambient (Glow)' : 'Ambient Mode'}</span>
                             </div>
                             {isAmbientMode && <Check size={14} />}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => onToggleFrameInterpolation && onToggleFrameInterpolation()}
-                            className={`flex items-center justify-between px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                              isFrameInterpolation ? 'text-amber-500' : 'text-zinc-700 dark:text-zinc-300 hover:text-amber-500'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <Layers size={14} className={isFrameInterpolation ? 'text-amber-500' : 'text-zinc-400'} />
-                              <span>Interpolasi 60 FPS</span>
-                            </div>
-                            {isFrameInterpolation && <Check size={14} />}
                           </button>
 
                           <button

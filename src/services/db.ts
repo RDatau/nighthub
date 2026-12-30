@@ -69,7 +69,6 @@ export interface AppearanceSettings {
   displayMode?: 'default' | 'compact';
   themeMode?: 'dark' | 'light' | 'auto';
   micaTabbedEnabled?: boolean;
-  macTitleBarMode?: boolean;
 }
 
 export interface VideoSettings {
@@ -116,19 +115,6 @@ export interface PreferenceSettings {
   aiSafetySettings?: 'block_none' | 'block_few';
   aiThinkingLevel?: 'off' | 'low' | 'high';
   aiMaxOutputTokens?: number;
-  videoTransition?: 'blur' | 'crossfade' | 'zoom' | 'fade-black' | 'none';
-  videoTransitionDuration?: number;
-}
-
-export interface MpvInterpolationSettings {
-  tscale: 'oversample' | 'mitchell' | 'bicubic' | 'box';
-  videoSync: 'display-resample' | 'audio';
-  enableSvp: boolean;
-  useMvtools?: boolean;
-  mvtoolsFps?: 60 | 120 | 144;
-  mvtoolsMode?: 'flow' | 'block';
-  hwdec: 'auto-safe' | 'auto' | 'nvdec' | 'vaapi' | 'd3d11va' | 'no';
-  customPath?: string;
 }
 
 export interface PlayerSettings {
@@ -141,10 +127,6 @@ export interface PlayerSettings {
   isEnhance?: boolean;
   isSuperRes?: boolean;
   isAmbientMode?: boolean;
-  isFrameInterpolation?: boolean;
-  interpolationEngine?: 'canvas_light' | 'libmpv';
-  interpolationMode?: 'optical_flow' | 'temporal_blend';
-  mpvSettings?: MpvInterpolationSettings;
   subSettings: {
     size: number;
     color: string;

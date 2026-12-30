@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { 
   FileVideo, Plus, Link, FolderOpen, Globe, MousePointer2,
   Database, Search, Play, FileText, ArrowRight, Folder, ListVideo,
@@ -8,9 +8,9 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { t, Language } from '../services/i18n';
 import { SavedCollection, SavedLoop, dbService, PreferenceSettings, AppearanceSettings } from '../services/db';
-import { CreatePlaylistModal } from './CreatePlaylistModal';
-import { AddFilesToPlaylistModal } from './AddFilesToPlaylistModal';
-import { EditPlaylistModal } from './EditPlaylistModal';
+const CreatePlaylistModal = lazy(() => import('./CreatePlaylistModal').then(m => ({ default: m.CreatePlaylistModal })));
+const AddFilesToPlaylistModal = lazy(() => import('./AddFilesToPlaylistModal').then(m => ({ default: m.AddFilesToPlaylistModal })));
+const EditPlaylistModal = lazy(() => import('./EditPlaylistModal').then(m => ({ default: m.EditPlaylistModal })));
 import { useElectron } from '../hooks/useElectron';
 import { isAudioMedia } from '../services/mediaUtils';
 
@@ -1934,62 +1934,70 @@ export const EmptyState = ({
         )}
 
         {/* Create Playlist Modal */}
-        <CreatePlaylistModal 
-          show={showCreatePlaylistModal}
-          availableFiles={playlist}
-          onCancel={() => setShowCreatePlaylistModal(false)}
-          onSave={(name, files) => {
-            if (onCreatePlaylist) {
-              onCreatePlaylist(name, files);
-            }
-            setShowCreatePlaylistModal(false);
-          }}
-          lang={lang}
-        />
+        {showCreatePlaylistModal && (
+          <Suspense fallback={null}>
+            <CreatePlaylistModal 
+              show={showCreatePlaylistModal}
+              availableFiles={playlist}
+              onCancel={() => setShowCreatePlaylistModal(false)}
+              onSave={(name, files) => {
+                if (onCreatePlaylist) {
+                  onCreatePlaylist(name, files);
+                }
+                setShowCreatePlaylistModal(false);
+              }}
+              lang={lang}
+            />
+          </Suspense>
+        )}
 
         {/* Add Files To Playlist Modal */}
-        {addFilesPlaylist && (
-          <AddFilesToPlaylistModal 
-            show={showAddFilesModal}
-            playlistName={addFilesPlaylist.name}
-            availableFiles={playlist}
-            onCancel={() => {
-              setShowAddFilesModal(false);
-              setAddFilesPlaylist(null);
-            }}
-            onAdd={(newFiles) => {
-              if (onUpdateCollection && addFilesPlaylist) {
-                const updated: SavedCollection = {
-                  ...addFilesPlaylist,
-                  files: [...addFilesPlaylist.files, ...newFiles]
-                };
-                onUpdateCollection(updated);
-              }
-              setShowAddFilesModal(false);
-              setAddFilesPlaylist(null);
-            }}
-            lang={lang}
-          />
+        {showAddFilesModal && addFilesPlaylist && (
+          <Suspense fallback={null}>
+            <AddFilesToPlaylistModal 
+              show={showAddFilesModal}
+              playlistName={addFilesPlaylist.name}
+              availableFiles={playlist}
+              onCancel={() => {
+                setShowAddFilesModal(false);
+                setAddFilesPlaylist(null);
+              }}
+              onAdd={(newFiles) => {
+                if (onUpdateCollection && addFilesPlaylist) {
+                  const updated: SavedCollection = {
+                    ...addFilesPlaylist,
+                    files: [...addFilesPlaylist.files, ...newFiles]
+                  };
+                  onUpdateCollection(updated);
+                }
+                setShowAddFilesModal(false);
+                setAddFilesPlaylist(null);
+              }}
+              lang={lang}
+            />
+          </Suspense>
         )}
 
         {/* Edit Playlist Modal */}
-        {editPlaylistCollection && (
-          <EditPlaylistModal 
-            show={showEditPlaylistModal}
-            collection={editPlaylistCollection}
-            onCancel={() => {
-              setShowEditPlaylistModal(false);
-              setEditPlaylistCollection(null);
-            }}
-            onSave={(updated) => {
-              if (onUpdateCollection) {
-                onUpdateCollection(updated);
-              }
-              setShowEditPlaylistModal(false);
-              setEditPlaylistCollection(null);
-            }}
-            lang={lang}
-          />
+        {showEditPlaylistModal && editPlaylistCollection && (
+          <Suspense fallback={null}>
+            <EditPlaylistModal 
+              show={showEditPlaylistModal}
+              collection={editPlaylistCollection}
+              onCancel={() => {
+                setShowEditPlaylistModal(false);
+                setEditPlaylistCollection(null);
+              }}
+              onSave={(updated) => {
+                if (onUpdateCollection) {
+                  onUpdateCollection(updated);
+                }
+                setShowEditPlaylistModal(false);
+                setEditPlaylistCollection(null);
+              }}
+              lang={lang}
+            />
+          </Suspense>
         )}
 
         {/* Custom Confirmation Modal */}

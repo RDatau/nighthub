@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, ipcMain, dialog, net, nativeTheme, utilityProcess } = require('electron');
+const { app, BrowserWindow, session, ipcMain, dialog, net, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -38,34 +38,6 @@ process.on('unhandledRejection', (reason) => {
   }
   console.warn('[ELECTRON UNHANDLED REJECTION]:', reason);
 });
-
-// --- UTILITY PROCESS FOR BACKGROUND TASKS ---
-let backgroundWorker = null;
-
-function startBackgroundWorker() {
-  if (backgroundWorker) return;
-  try {
-    backgroundWorker = utilityProcess.fork(path.join(__dirname, 'worker.cjs'), [], {
-      stdio: 'inherit'
-    });
-    backgroundWorker.on('spawn', () => logStream('[UTILITY] Background worker spawned and ready.'));
-    backgroundWorker.on('exit', (code) => {
-      logStream(`[UTILITY] Background worker exited with code ${code}`);
-      backgroundWorker = null;
-    });
-  } catch (e) {
-    logStream(`[UTILITY ERROR] Failed to spawn worker: ${e.message}`);
-  }
-}
-
-function stopBackgroundWorker() {
-  if (backgroundWorker) {
-    try {
-      backgroundWorker.kill();
-    } catch (e) {}
-    backgroundWorker = null;
-  }
-}
 
 // --- PERFORMANCE OPTIMIZATION: V8 CODE CACHE ---
 // Optimizing startup speed using code cache.
@@ -862,6 +834,9 @@ aiApiApp.post('/api/ai/live-comment', async (req, res) => {
 });
 
 const aiApiServer = http.createServer(aiApiApp);
+let aiApiServerStarted = false;
+let aiApiServerPromise = null;
+
 aiApiServer.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
     console.log('[AI API SERVER] Port 3000 already bound (dev mode / external server active). Binding to dynamic fallback port...');
@@ -873,14 +848,49 @@ aiApiServer.on('error', (err) => {
   }
 });
 
-aiApiServer.listen(3000, '0.0.0.0', () => {
-  console.log('[AI API SERVER] Local AI API server listening on http://127.0.0.1:3000');
+let wss = null;
+
+function ensureAiApiServerStarted() {
+  if (aiApiServerStarted) return aiApiServerPromise || Promise.resolve(true);
+  aiApiServerStarted = true;
+  aiApiServerPromise = new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve(true);
+      }
+    };
+
+    try {
+      const { WebSocketServer, WebSocket } = require('ws');
+      wss = new WebSocketServer({ server: aiApiServer, path: '/api/gemini-live' });
+      attachGeminiLiveHandlers(wss, WebSocket);
+    } catch (e) {
+      console.warn('[AI API SERVER] WebSocket init warning:', e.message);
+    }
+
+    aiApiServer.once('listening', done);
+    aiApiServer.once('error', done);
+    try {
+      aiApiServer.listen(3000, '0.0.0.0', () => {
+        console.log('[AI API SERVER] Local AI API server listening on http://127.0.0.1:3000');
+        done();
+      });
+    } catch (_) {
+      done();
+    }
+  });
+  return aiApiServerPromise;
+}
+
+ipcMain.handle('ensure-ai-server', async () => {
+  await ensureAiApiServerStarted();
+  return { ready: true };
 });
 
-const { WebSocketServer, WebSocket } = require('ws');
-const wss = new WebSocketServer({ server: aiApiServer, path: '/api/gemini-live' });
-
-wss.on('connection', (clientWs) => {
+function attachGeminiLiveHandlers(wsServer, WebSocket) {
+wsServer.on('connection', (clientWs) => {
   console.log('[WebSocket] Client connected to Gemini Live API route in Electron');
   let sessionPromise = null;
   let session = null;
@@ -1015,6 +1025,7 @@ wss.on('connection', (clientWs) => {
     }
   });
 });
+}
 
 // Stream local files over HTTP to bypass file:// browser security restrictions in Electron
 proxyApp.get('/local-file', (req, res) => {
@@ -1340,263 +1351,7 @@ ipcMain.handle('resolve-youtube-url', async (event, url) => {
 });
 
 
-// --- LIBMPV / MPV NATIVE PLAYER PROCESS MANAGEMENT ---
 const { spawn } = require('child_process');
-let activeMpvProcess = null;
-let activeMpvState = { isRunning: false, currentFile: null, pid: null };
-
-ipcMain.handle('check-mpv-available', async (event, customPath) => {
-  const binaryName = customPath || (process.platform === 'win32' ? 'mpv.exe' : 'mpv');
-  return new Promise((resolve) => {
-    try {
-      const child = spawn(binaryName, ['--version']);
-      let output = '';
-      child.stdout.on('data', (d) => { output += d.toString(); });
-      child.on('error', (err) => {
-        resolve({ available: false, error: err.message });
-      });
-      child.on('close', (code) => {
-        if (code === 0) {
-          const firstLine = output.split('\n')[0] || 'mpv';
-          resolve({ available: true, path: binaryName, version: firstLine.trim() });
-        } else {
-          resolve({ available: false, error: `Process exited with code ${code}` });
-        }
-      });
-    } catch (e) {
-      resolve({ available: false, error: e.message });
-    }
-  });
-});
-
-// Helper to generate the VapourSynth MVTools script for mpv
-function generateMvtoolsScript(targetFps = 60, mode = 'flow') {
-  try {
-    const vpyPath = path.join(app.getPath('userData'), 'nighthub_mvtools.vpy');
-    const fpsNum = parseInt(targetFps, 10) || 60;
-    const isBlockMode = mode === 'block';
-
-    const scriptContent = `# NightHub Player - MVTools VapourSynth 60-144FPS Motion Interpolation
-import vapoursynth as vs
-core = vs.core
-
-clip = video_in
-
-try:
-    src_num = clip.fps_num
-    src_den = clip.fps_den
-    src_fps = (src_num / src_den) if (src_den and src_den > 0) else 24.0
-
-    target_fps = ${fpsNum}
-    if src_fps < (target_fps - 0.5):
-        # pel=2 gives 1/2-pixel precision
-        # blksize=16, overlap=4 for accurate and artifact-resistant vectors
-        sup = core.mv.Super(clip, pel=2, sharp=1, rfilter=4)
-        bvec = core.mv.Analyse(sup, isb=True, blksize=16, overlap=4, search=3)
-        fvec = core.mv.Analyse(sup, isb=False, blksize=16, overlap=4, search=3)
-        
-        ${isBlockMode
-          ? 'clip = core.mv.BlockFPS(clip, sup, bvec, fvec, num=target_fps, den=1, mode=3)'
-          : 'clip = core.mv.FlowFPS(clip, sup, bvec, fvec, num=target_fps, den=1, mask=2)'}
-except Exception as e:
-    pass
-
-clip.set_output()
-`;
-
-    fs.writeFileSync(vpyPath, scriptContent, 'utf-8');
-    logStream(`Generated MVTools script at: ${vpyPath} (FPS: ${fpsNum}, Mode: ${mode})`);
-    return vpyPath;
-  } catch (err) {
-    logStream(`Failed to generate MVTools script: ${err.message}`);
-    return null;
-  }
-}
-
-ipcMain.handle('check-vapoursynth-status', async () => {
-  return new Promise((resolve) => {
-    const vspipeCmd = process.platform === 'win32' ? 'vspipe.exe' : 'vspipe';
-    let output = '';
-    let settled = false;
-
-    const finish = (result) => {
-      if (!settled) {
-        settled = true;
-        resolve(result);
-      }
-    };
-
-    try {
-      const child = spawn(vspipeCmd, ['--version']);
-      child.stdout.on('data', (d) => { output += d.toString(); });
-      child.stderr.on('data', (d) => { output += d.toString(); });
-      child.on('error', () => {
-        // Try python check
-        const pyCmd = process.platform === 'win32' ? 'python.exe' : 'python3';
-        try {
-          const pyChild = spawn(pyCmd, ['-c', 'import vapoursynth as vs; core = vs.core; has_mv = hasattr(core, "mv"); print(f"VS:{vs.__version__},MV:{has_mv}")']);
-          let pyOut = '';
-          pyChild.stdout.on('data', (d) => { pyOut += d.toString(); });
-          pyChild.on('error', () => {
-            finish({
-              available: false,
-              hasVapourSynth: false,
-              hasMvtools: false,
-              installCommand: 'winget install VapourSynth.VapourSynth\nvsrepo install mvtools',
-              message: 'VapourSynth dan plugin MVTools belum terpasang di sistem.'
-            });
-          });
-          pyChild.on('close', (code) => {
-            if (code === 0 && pyOut.includes('VS:')) {
-              const hasMv = pyOut.includes('MV:True');
-              finish({
-                available: hasMv,
-                hasVapourSynth: true,
-                hasMvtools: hasMv,
-                message: hasMv ? 'VapourSynth & MVTools siap digunakan!' : 'VapourSynth terpasang, tetapi plugin MVTools belum terpasang.',
-                installCommand: hasMv ? '' : 'vsrepo install mvtools'
-              });
-            } else {
-              finish({
-                available: false,
-                hasVapourSynth: false,
-                hasMvtools: false,
-                installCommand: 'winget install VapourSynth.VapourSynth\nvsrepo install mvtools',
-                message: 'VapourSynth belum terpasang.'
-              });
-            }
-          });
-        } catch (e) {
-          finish({
-            available: false,
-            hasVapourSynth: false,
-            hasMvtools: false,
-            installCommand: 'winget install VapourSynth.VapourSynth\nvsrepo install mvtools',
-            message: 'VapourSynth belum terpasang.'
-          });
-        }
-      });
-
-      child.on('close', (code) => {
-        if (code === 0) {
-          finish({
-            available: true,
-            hasVapourSynth: true,
-            hasMvtools: true,
-            version: output.split('\n')[0] || 'VapourSynth',
-            message: 'VapourSynth terdeteksi di sistem!'
-          });
-        }
-      });
-    } catch (err) {
-      finish({
-        available: false,
-        hasVapourSynth: false,
-        hasMvtools: false,
-        installCommand: 'winget install VapourSynth.VapourSynth\nvsrepo install mvtools',
-        message: 'VapourSynth belum terpasang.'
-      });
-    }
-  });
-});
-
-ipcMain.handle('launch-mpv-player', async (event, options = {}) => {
-  const {
-    filePath,
-    interpolation = true,
-    tscale = 'oversample',
-    videoSync = 'display-resample',
-    enableSvp = true,
-    useMvtools = false,
-    mvtoolsFps = 60,
-    mvtoolsMode = 'flow',
-    hwdec = 'auto-safe',
-    customPath,
-    startTime = 0
-  } = options;
-
-  if (!filePath) {
-    return { success: false, error: 'No file path provided' };
-  }
-
-  // Kill existing mpv if running
-  if (activeMpvProcess && !activeMpvProcess.killed) {
-    try {
-      activeMpvProcess.kill();
-    } catch (e) {}
-    activeMpvProcess = null;
-  }
-
-  const binaryName = customPath || (process.platform === 'win32' ? 'mpv.exe' : 'mpv');
-  const args = [filePath, `--hwdec=${hwdec}`, '--keep-open=yes', '--force-window=yes'];
-
-  // If MVTools is explicitly requested
-  if (useMvtools) {
-    const vpyPath = generateMvtoolsScript(mvtoolsFps, mvtoolsMode);
-    if (vpyPath) {
-      const formattedPath = vpyPath.replace(/\\/g, '/');
-      args.push(`--vf=vapoursynth="${formattedPath}":buffered-frames=4:concurrent-frames=16`);
-      args.push(`--video-sync=${videoSync}`);
-    } else if (interpolation) {
-      args.push('--interpolation=yes');
-      args.push(`--video-sync=${videoSync}`);
-      args.push(`--tscale=${tscale}`);
-    }
-  } else if (interpolation) {
-    args.push('--interpolation=yes');
-    args.push(`--video-sync=${videoSync}`);
-    args.push(`--tscale=${tscale}`);
-  }
-
-  if (enableSvp) {
-    const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\mpvsocket' : '/tmp/mpv-socket';
-    args.push(`--input-ipc-server=${socketPath}`);
-  }
-
-  if (startTime > 0) {
-    args.push(`--start=${Math.floor(startTime)}`);
-  }
-
-  args.push('--title=NightHub Player (libmpv Native)');
-
-  try {
-    const child = spawn(binaryName, args, { detached: false });
-    activeMpvProcess = child;
-    activeMpvState = { isRunning: true, currentFile: filePath, pid: child.pid };
-
-    child.on('error', (err) => {
-      activeMpvState = { isRunning: false, currentFile: null, pid: null };
-      activeMpvProcess = null;
-    });
-
-    child.on('exit', () => {
-      activeMpvState = { isRunning: false, currentFile: null, pid: null };
-      activeMpvProcess = null;
-    });
-
-    return {
-      success: true,
-      message: `libmpv started (PID: ${child.pid}) with ${useMvtools ? `MVTools ${mvtoolsFps}FPS (${mvtoolsMode})` : (interpolation ? `tscale=${tscale}` : 'interpolation=off')}`
-    };
-  } catch (e) {
-    return { success: false, error: e.message };
-  }
-});
-
-ipcMain.handle('stop-mpv-player', async () => {
-  if (activeMpvProcess && !activeMpvProcess.killed) {
-    try {
-      activeMpvProcess.kill();
-    } catch (e) {}
-  }
-  activeMpvProcess = null;
-  activeMpvState = { isRunning: false, currentFile: null, pid: null };
-  return { success: true };
-});
-
-ipcMain.handle('get-mpv-status', async () => {
-  return activeMpvState;
-});
 
 ipcMain.on('video-detected', (event, videoData) => {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
@@ -1656,17 +1411,30 @@ app.commandLine.appendSwitch('touch-events', 'enabled'); // Penting untuk mobile
 // ==========================================
 
 const logFilePath = path.join(os.tmpdir(), 'nighthub_stream_log.txt');
+let logWriteStream = null;
+function getLogWriteStream() {
+  if (!logWriteStream) {
+    try {
+      logWriteStream = fs.createWriteStream(logFilePath, { flags: 'w', encoding: 'utf8' });
+      logWriteStream.on('error', () => {});
+    } catch (e) {
+      return null;
+    }
+  }
+  return logWriteStream;
+}
 function logStream(msg) {
   try {
     const time = new Date().toLocaleString();
-    fs.appendFileSync(logFilePath, `[${time}] ${msg}\n`);
+    const ws = getLogWriteStream();
+    if (ws && !ws.destroyed) {
+      ws.write(`[${time}] ${msg}\n`);
+    }
     console.log(`[LOG] ${msg}`);
   } catch (e) {
     // Abaikan kalau gagal nulis log
   }
 }
-// Bersihin log lama tiap kali aplikasi ngangkang (mulai)
-try { if (fs.existsSync(logFilePath)) fs.unlinkSync(logFilePath); } catch (e) {}
 logStream('--- NIGHTHUB PLAYER STARTED ---');
 logStream(`Platform: ${process.platform} | Arch: ${process.arch} | Version: ${app.getVersion()}`);
 logStream(`Temp Directory: ${os.tmpdir()}`);
@@ -7475,20 +7243,7 @@ function terminateAllBackgroundProcessesAndExit() {
     stopAdblockUpdate();
   } catch (e) {}
 
-  // 2. Matikan background utility worker (worker.cjs)
-  try {
-    stopBackgroundWorker();
-  } catch (e) {}
-
-  // 3. Matikan proses native MPV jika sedang berjalan
-  if (activeMpvProcess && !activeMpvProcess.killed) {
-    try {
-      activeMpvProcess.kill('SIGKILL');
-    } catch (e) {}
-    activeMpvProcess = null;
-  }
-
-  // 4. Tutup dan putuskan semua koneksi server proxy lokal
+  // 3. Tutup dan putuskan semua koneksi server proxy lokal
   try {
     if (proxyServer) {
       if (typeof proxyServer.closeAllConnections === 'function') {
@@ -7498,13 +7253,19 @@ function terminateAllBackgroundProcessesAndExit() {
     }
   } catch (e) {}
 
-  // 5. Tutup server AI API lokal
+  // 5. Tutup server AI API lokal jika pernah dijalankan & tutup log stream
   try {
-    if (aiApiServer) {
+    if (aiApiServer && aiApiServerStarted) {
       if (typeof aiApiServer.closeAllConnections === 'function') {
         aiApiServer.closeAllConnections();
       }
       aiApiServer.close();
+    }
+  } catch (e) {}
+  try {
+    if (logWriteStream && !logWriteStream.destroyed) {
+      logWriteStream.end();
+      logWriteStream = null;
     }
   } catch (e) {}
 

@@ -4,15 +4,14 @@ import { Play, Pause, Square, Volume2, VolumeX, Maximize, Minimize, FileVideo, L
 import { DragOverlay } from './components/DragOverlay';
 import { OSD } from './components/OSD';
 import { EmptyState } from './components/EmptyState';
-import { ContextMenu } from './components/ContextMenu';
+const ContextMenu = lazy(() => import('./components/ContextMenu').then(m => ({ default: m.ContextMenu })));
 import type { SavedCollection } from './components/LoadCollectionModal';
-import { PlaylistSidebar } from './components/PlaylistSidebar';
-import { SubtitleBrowserSidebar } from './components/SubtitleBrowserSidebar';
-import { ResumeOverlay } from './components/ResumeOverlay';
-import { TopControls } from './components/TopControls';
-import { BottomControls } from './components/BottomControls';
-import { AmbientGlow } from './components/AmbientGlow';
-import { FrameInterpolator } from './components/FrameInterpolator';
+const PlaylistSidebar = lazy(() => import('./components/PlaylistSidebar').then(m => ({ default: m.PlaylistSidebar })));
+const SubtitleBrowserSidebar = lazy(() => import('./components/SubtitleBrowserSidebar').then(m => ({ default: m.SubtitleBrowserSidebar })));
+const ResumeOverlay = lazy(() => import('./components/ResumeOverlay').then(m => ({ default: m.ResumeOverlay })));
+const TopControls = lazy(() => import('./components/TopControls').then(m => ({ default: m.TopControls })));
+const BottomControls = lazy(() => import('./components/BottomControls').then(m => ({ default: m.BottomControls })));
+const AmbientGlow = lazy(() => import('./components/AmbientGlow').then(m => ({ default: m.AmbientGlow })));
 import { SubtitleItem } from './components/SubtitleItem';
 import { ElegantMarker, CustomMarkerIcon } from './components/Icons';
 import { TitleBar } from './components/TitleBar';
@@ -31,7 +30,7 @@ const WebSnifferModal = lazy(() => import('./components/WebSnifferModal').then(m
 const AILiveCompanionModal = lazy(() => import('./components/AILiveCompanionModal').then(m => ({ default: m.AILiveCompanionModal })));
 const Video360Viewer = lazy(() => import('./components/Video360Viewer').then(m => ({ default: m.Video360Viewer })));
 
-import { dbService, VideoMarker, SavedLoop, AppearanceSettings, VideoSettings, PreferenceSettings, VideoMetadata, MpvInterpolationSettings } from './services/db';
+import { dbService, VideoMarker, SavedLoop, AppearanceSettings, VideoSettings, PreferenceSettings, VideoMetadata } from './services/db';
 import { isAudioMedia, isSameMediaFile, getMediaFileKey } from './services/mediaUtils';
 import { getLocalTimestampStrings, resolveBrowserDownloadName, getRealFilePath } from './services/fileUtils';
 import { usePlayer } from './hooks/usePlayer';
@@ -199,9 +198,7 @@ export default function App() {
     language: 'id', 
     playDownloadSound: true, 
     showLoopsOnHome: true, 
-    aiLiveModel: 'gemini-3.1-flash-live-preview',
-    videoTransition: 'crossfade',
-    videoTransitionDuration: 500
+    aiLiveModel: 'gemini-3.1-flash-live-preview'
   });
   const preferenceSettingsRef = useRef(preferenceSettings);
   useEffect(() => {
@@ -253,8 +250,16 @@ export default function App() {
   }, [showAILive]);
   const [isAIPinned, setIsAIPinned] = useState(true);
   const [showPlaylist, setShowPlaylist] = useState(false);
+  const [hasOpenedPlaylist, setHasOpenedPlaylist] = useState(false);
+  useEffect(() => {
+    if (showPlaylist) setHasOpenedPlaylist(true);
+  }, [showPlaylist]);
   const [showSubSettings, setShowSubSettings] = useState(false);
   const [showSubBrowser, setShowSubBrowser] = useState(false);
+  const [hasOpenedSubBrowser, setHasOpenedSubBrowser] = useState(false);
+  useEffect(() => {
+    if (showSubBrowser) setHasOpenedSubBrowser(true);
+  }, [showSubBrowser]);
   const [showAbout, setShowAbout] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showMemoryManager, setShowMemoryManager] = useState(false);
@@ -406,21 +411,6 @@ export default function App() {
   const [isEnhance, setIsEnhance] = useState(false);
   const [isSuperRes, setIsSuperRes] = useState(false);
   const [isAmbientMode, setIsAmbientMode] = useState(true);
-  const [isFrameInterpolation, setIsFrameInterpolation] = useState(false);
-  const [interpolationEngine, setInterpolationEngine] = useState<'canvas_light' | 'libmpv'>('canvas_light');
-  const [interpolationMode, setInterpolationMode] = useState<'optical_flow' | 'temporal_blend'>('optical_flow');
-  const [mpvSettings, setMpvSettings] = useState<MpvInterpolationSettings>({
-    tscale: 'oversample',
-    videoSync: 'display-resample',
-    enableSvp: true,
-    useMvtools: true,
-    mvtoolsFps: 60,
-    mvtoolsMode: 'flow',
-    hwdec: 'auto-safe',
-    customPath: ''
-  });
-  const [isMpvRunning, setIsMpvRunning] = useState(false);
-  const [isInterpolatorActive, setIsInterpolatorActive] = useState(false);
   const [is360Mode, setIs360Mode] = useState(false);
   const [projectionMode, setProjectionMode] = useState('Equirectangular');
   const [stereoMode, setStereoMode] = useState('2D');
@@ -516,104 +506,6 @@ export default function App() {
     panX: 0,
     panY: 0
   });
-
-  // Deck B: Dual Video Deck / Seamless Transition Engine
-  const deckBCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [isDeckBActive, setIsDeckBActive] = useState(false);
-  const [deckBPhase, setDeckBPhase] = useState<'idle' | 'holding' | 'fading'>('idle');
-  const [deckBLayout, setDeckBLayout] = useState<{
-    width: string | number;
-    height: string | number;
-    transform: string;
-    objectFit: any;
-    filter: string;
-  }>({
-    width: '100%',
-    height: '100%',
-    transform: 'none',
-    objectFit: 'contain',
-    filter: 'none'
-  });
-  const deckBTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const deckBSafetyTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const videoLayoutRef = useRef<{
-    targetWidth: string | number;
-    targetHeight: string | number;
-    objectFitMode: any;
-    videoTransform: string;
-    filter: string;
-  }>({
-    targetWidth: '100%',
-    targetHeight: '100%',
-    objectFitMode: 'fill',
-    videoTransform: 'none',
-    filter: 'none'
-  });
-
-  const activateDeckBTransition = useCallback(() => {
-    const pref = preferenceSettingsRef.current;
-    const effect = pref.videoTransition || 'none';
-    if (effect === 'none' || !videoRef.current) return;
-    
-    const video = videoRef.current;
-    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) return;
-
-    try {
-      const canvas = deckBCanvasRef.current;
-      if (canvas) {
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        }
-      }
-
-      setDeckBLayout({
-        width: videoLayoutRef.current.targetWidth,
-        height: videoLayoutRef.current.targetHeight,
-        transform: videoLayoutRef.current.videoTransform,
-        objectFit: videoLayoutRef.current.objectFitMode,
-        filter: videoLayoutRef.current.filter
-      });
-
-      setIsDeckBActive(true);
-      setDeckBPhase('holding');
-
-      if (deckBTimerRef.current) clearTimeout(deckBTimerRef.current);
-      if (deckBSafetyTimerRef.current) clearTimeout(deckBSafetyTimerRef.current);
-
-      // Safety timeout: dismiss Deck B after 4s if new video stalls
-      deckBSafetyTimerRef.current = setTimeout(() => {
-        setDeckBPhase('idle');
-        setIsDeckBActive(false);
-      }, 4000);
-    } catch (e) {
-      console.warn("Deck B transition capture skipped:", e);
-    }
-  }, []);
-
-  const triggerDeckBFade = useCallback(() => {
-    const pref = preferenceSettingsRef.current;
-    if (pref.videoTransition === 'none') {
-      setIsDeckBActive(false);
-      setDeckBPhase('idle');
-      return;
-    }
-
-    setDeckBPhase(prev => {
-      if (prev === 'holding') {
-        const duration = pref.videoTransitionDuration || 500;
-        if (deckBTimerRef.current) clearTimeout(deckBTimerRef.current);
-        deckBTimerRef.current = setTimeout(() => {
-          setDeckBPhase('idle');
-          setIsDeckBActive(false);
-        }, duration);
-        return 'fading';
-      }
-      return prev;
-    });
-  }, []);
 
   const suppressPlayToggleRef = useRef(false);
   const panDragRef = useRef<{
@@ -1328,10 +1220,6 @@ export default function App() {
       if (settings.isEnhance !== undefined) setIsEnhance(settings.isEnhance);
       if (settings.isSuperRes !== undefined) setIsSuperRes(settings.isSuperRes);
       if (settings.isAmbientMode !== undefined) setIsAmbientMode(settings.isAmbientMode);
-      if (settings.isFrameInterpolation !== undefined) setIsFrameInterpolation(settings.isFrameInterpolation);
-      setInterpolationEngine('canvas_light');
-      if (settings.interpolationMode !== undefined) setInterpolationMode(settings.interpolationMode);
-      if (settings.mpvSettings !== undefined) setMpvSettings(prev => ({ ...prev, ...settings.mpvSettings }));
       if (settings.appearanceSettings !== undefined) setAppearanceSettings(settings.appearanceSettings);
       if (settings.videoSettings !== undefined) setVideoSettings(settings.videoSettings);
       if (settings.preferenceSettings !== undefined) setPreferenceSettings(settings.preferenceSettings);
@@ -1485,10 +1373,6 @@ export default function App() {
       isEnhance,
       isSuperRes,
       isAmbientMode,
-      isFrameInterpolation,
-      interpolationEngine,
-      interpolationMode,
-      mpvSettings,
       appearanceSettings,
       videoSettings,
       preferenceSettings,
@@ -1499,7 +1383,7 @@ export default function App() {
       normalizeThreshold: player.normalizeThreshold,
       normalizeGain: player.normalizeGain
     });
-  }, [isSettingsLoaded, player.volume, player.isMuted, player.isAudioNormalized, playlist.playlistViewMode, playlist.isShuffle, playlist.repeatMode, subtitles.subSettings, player.playbackRate, isEnhance, isSuperRes, isAmbientMode, isFrameInterpolation, interpolationEngine, interpolationMode, mpvSettings, appearanceSettings, videoSettings, preferenceSettings, player.audioBoost, player.eqGains, player.audioDelay, player.isSwapChannels, player.normalizeThreshold, player.normalizeGain]);
+  }, [isSettingsLoaded, player.volume, player.isMuted, player.isAudioNormalized, playlist.playlistViewMode, playlist.isShuffle, playlist.repeatMode, subtitles.subSettings, player.playbackRate, isEnhance, isSuperRes, isAmbientMode, appearanceSettings, videoSettings, preferenceSettings, player.audioBoost, player.eqGains, player.audioDelay, player.isSwapChannels, player.normalizeThreshold, player.normalizeGain]);
 
   // Sync Windows 11 Mica Tabbed setting with Electron
   useEffect(() => {
@@ -1516,16 +1400,6 @@ export default function App() {
     }
   }, [isSettingsLoaded, appearanceSettings.micaTabbedEnabled]);
 
-  // Sync Mac Title Bar (WacOS) mode with TitleBar instances
-  useEffect(() => {
-    if (!isSettingsLoaded) return;
-    try {
-      const enabled = Boolean(appearanceSettings.macTitleBarMode);
-      localStorage.setItem('nighthubMacTitleBarMode', String(enabled));
-      window.dispatchEvent(new CustomEvent('nighthub-mac-titlebar-changed', { detail: enabled }));
-    } catch {}
-  }, [isSettingsLoaded, appearanceSettings.macTitleBarMode]);
-
   // Sync language with Electron
   useEffect(() => {
     const ipc = electron.getIpcRenderer();
@@ -1533,53 +1407,6 @@ export default function App() {
       ipc.send('set-language', preferenceSettings.language || 'id');
     }
   }, [preferenceSettings.language, electron]);
-
-  const handleCheckMpvAvailable = useCallback(async () => {
-    return await electron.checkMpvAvailable(mpvSettings.customPath);
-  }, [electron, mpvSettings.customPath]);
-
-  const handleLaunchMpv = useCallback(async () => {
-    // Determine path from current playlist item or videoSrc
-    const currentFile = playlist.playlist[playlist.currentIndex];
-    let targetPath = '';
-    if (currentFile) {
-      targetPath = electron.getPathForFile(currentFile) || currentFile.name;
-    } else if (player.videoSrc) {
-      targetPath = player.videoSrc;
-    }
-
-    if (!targetPath) {
-      showFeedback(preferenceSettings.language === 'id' ? 'Muat video terlebih dahulu' : 'Please load a video first');
-      return;
-    }
-
-    const startTime = videoRef.current?.currentTime || 0;
-    showFeedback(preferenceSettings.language === 'id' ? 'Meluncurkan player libmpv...' : 'Launching libmpv player...');
-
-    const res = await electron.launchMpvPlayer({
-      filePath: targetPath,
-      interpolation: isFrameInterpolation,
-      tscale: mpvSettings.tscale,
-      videoSync: mpvSettings.videoSync,
-      enableSvp: mpvSettings.enableSvp,
-      useMvtools: mpvSettings.useMvtools,
-      mvtoolsFps: mpvSettings.mvtoolsFps || 60,
-      mvtoolsMode: mpvSettings.mvtoolsMode || 'flow',
-      hwdec: mpvSettings.hwdec,
-      customPath: mpvSettings.customPath,
-      startTime
-    });
-
-    if (res.success) {
-      setIsMpvRunning(true);
-      if (player.isPlaying) {
-        player.togglePlay();
-      }
-      showFeedback(preferenceSettings.language === 'id' ? 'libmpv aktif dengan akselerasi 60-144Hz+' : 'libmpv active with 60-144Hz+ acceleration');
-    } else {
-      showFeedback(res.error || (preferenceSettings.language === 'id' ? 'Gagal meluncurkan libmpv' : 'Failed to launch libmpv'));
-    }
-  }, [playlist.playlist, playlist.currentIndex, player, electron, isFrameInterpolation, mpvSettings, preferenceSettings.language, showFeedback]);
 
   const loadMarkers = useCallback(async (id: string, file?: File) => {
     try {
@@ -2129,9 +1956,6 @@ export default function App() {
     const list = customPlaylist || playlistRef.current.playlist;
     if (index < 0 || index >= list.length) return;
 
-    // Deck B Smooth transition: capture previous video frame before switching
-    activateDeckBTransition();
-
     // Soft audio ramp down to prevent audio pop/crack
     if (videoRef.current && !videoRef.current.paused && videoRef.current.volume > 0) {
       try {
@@ -2325,7 +2149,7 @@ export default function App() {
         console.error('Subtitle auto-detect error:', e);
       }
     }
-  }, [player, electron, loadMarkers, showVideoLoadFeedback, stopPlayback, activateDeckBTransition]);
+  }, [player, electron, loadMarkers, showVideoLoadFeedback, stopPlayback]);
 
   const playVideoIndexRef = useRef(playVideoIndex);
   useEffect(() => {
@@ -4214,13 +4038,6 @@ export default function App() {
         return n;
       });
     },
-    onToggleFrameInterpolation: () => {
-      setIsFrameInterpolation(e => {
-        const n = !e;
-        showFeedback(n ? 'Smooth 60 FPS ON' : 'Smooth 60 FPS OFF');
-        return n;
-      });
-    },
     onToggleShuffle: () => {
       playlist.setIsShuffle((s: boolean) => {
         const n = !s;
@@ -4402,14 +4219,6 @@ export default function App() {
     isEnhance ? 'contrast(1.15) saturate(1.2) brightness(1.05)' : '',
     isSuperRes ? 'url(#super-res-sharpen)' : ''
   ].filter(Boolean).join(' ') || 'none';
-
-  videoLayoutRef.current = {
-    targetWidth,
-    targetHeight,
-    objectFitMode,
-    videoTransform,
-    filter: videoFilterStyle
-  };
 
   const isMicaTabbedEnabled = appearanceSettings.micaTabbedEnabled !== false;
   const isEmptyStateVisible = !player.videoSrc || !showPlayer;
@@ -4747,35 +4556,18 @@ export default function App() {
 
       {player.videoSrc && (
         <div className={showPlayer ? "contents" : "hidden"}>
-          <AmbientGlow
-            videoRef={videoRef}
-            isPlaying={player.isPlaying}
-            isEnabled={isAmbientMode}
-            isAudioFile={!!isAudioFile}
-            is360Mode={is360Mode}
-            videoSrc={player.videoSrc}
-          />
-          <FrameInterpolator
-            videoRef={videoRef}
-            isPlaying={player.isPlaying}
-            isEnabled={isFrameInterpolation && interpolationEngine === 'canvas_light'}
-            mode={interpolationMode}
-            isAudioFile={!!isAudioFile}
-            is360Mode={is360Mode}
-            videoSrc={player.videoSrc}
-            targetWidth={targetWidth}
-            targetHeight={targetHeight}
-            objectFitMode={objectFitMode}
-            transformStyle={videoTransform}
-            filterStyle={[
-              `brightness(${videoSettings.brightness}%) contrast(${videoSettings.contrast}%) saturate(${videoSettings.saturation}%) hue-rotate(${videoSettings.hue || 0}deg) grayscale(${videoSettings.grayscale || 0}%) sepia(${videoSettings.sepia || 0}%) invert(${videoSettings.invert || 0}%)`,
-              isEnhance ? 'contrast(1.15) saturate(1.2) brightness(1.05)' : '',
-              isSuperRes ? 'url(#super-res-sharpen)' : ''
-            ].filter(Boolean).join(' ') || 'none'}
-            borderRadius="0px"
-            boxShadow={isAmbientMode ? '0 0 32px 4px rgba(0, 0, 0, 0.45)' : 'none'}
-            onActiveChange={setIsInterpolatorActive}
-          />
+          {isAmbientMode && !isAudioFile && !is360Mode && (
+            <Suspense fallback={null}>
+              <AmbientGlow
+                videoRef={videoRef}
+                isPlaying={player.isPlaying}
+                isEnabled={isAmbientMode}
+                isAudioFile={!!isAudioFile}
+                is360Mode={is360Mode}
+                videoSrc={player.videoSrc}
+              />
+            </Suspense>
+          )}
           <svg width="0" height="0" className="absolute pointer-events-none">
             <defs>
               <filter id="super-res-sharpen">
@@ -4787,7 +4579,7 @@ export default function App() {
             ref={videoRef}
             crossOrigin="anonymous"
             {...{ decoding: preferenceSettings.hardwareAcceleration !== false ? "async" : "sync" } as any}
-            className={`absolute z-10 transition-all duration-300 ${is360Mode || isAudioFile ? 'opacity-0 pointer-events-none' : (isFrameInterpolation && interpolationEngine === 'canvas_light' && isInterpolatorActive ? 'opacity-0' : '')}`}
+            className={`absolute z-10 transition-all duration-300 ${is360Mode || isAudioFile ? 'opacity-0 pointer-events-none' : ''}`}
             style={{
               left: '50%',
               top: '50%',
@@ -4850,9 +4642,6 @@ export default function App() {
                   height: videoRef.current.videoHeight
                 });
               }
-              if (!player.isPlaying) {
-                triggerDeckBFade();
-              }
             }}
             onPlay={() => {
               if (videoRef.current) {
@@ -4862,9 +4651,6 @@ export default function App() {
                 });
               }
             }}
-            onPlaying={() => {
-              triggerDeckBFade();
-            }}
             onClick={togglePlay}
             onError={handleVideoError}
           >
@@ -4873,46 +4659,6 @@ export default function App() {
           {activeAudioUrl && (
             <audio ref={youtubeAudioRef} src={activeAudioUrl} preload="auto" className="hidden" />
           )}
-
-          {/* DECK B: Dual Video Deck / Seamless Transition Engine */}
-          <div
-            className={`absolute z-15 pointer-events-none transition-all ${
-              !isDeckBActive || deckBPhase === 'idle'
-                ? 'opacity-0 pointer-events-none'
-                : deckBPhase === 'fading'
-                ? (preferenceSettings.videoTransition === 'crossfade'
-                    ? 'opacity-0'
-                    : preferenceSettings.videoTransition === 'zoom'
-                    ? 'opacity-0 scale-105 filter blur-md'
-                    : preferenceSettings.videoTransition === 'fade-black'
-                    ? 'opacity-0 filter brightness-0'
-                    : 'opacity-0 filter blur-xl scale-[1.02]')
-                : 'opacity-100 scale-100 filter blur-0'
-            }`}
-            style={{
-              left: '50%',
-              top: '50%',
-              width: deckBLayout.width,
-              height: deckBLayout.height,
-              transform: deckBLayout.transform,
-              maxWidth: 'none',
-              maxHeight: 'none',
-              transitionDuration: `${preferenceSettings.videoTransitionDuration || 500}ms`,
-              transitionTimingFunction: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-              visibility: (!isDeckBActive && deckBPhase === 'idle') || preferenceSettings.videoTransition === 'none' ? 'hidden' : 'visible',
-              overflow: 'hidden',
-            }}
-            aria-hidden="true"
-          >
-            <canvas
-              ref={deckBCanvasRef}
-              className="w-full h-full block"
-              style={{
-                objectFit: deckBLayout.objectFit,
-                filter: deckBLayout.filter,
-              }}
-            />
-          </div>
 
           {/* Soft Edge Transition Overlay for Ambient Mode - Feathered Vignette & Natural Seam Blending */}
           {isAmbientMode && !isAudioFile && !is360Mode && (
@@ -4929,27 +4675,6 @@ export default function App() {
               }}
               aria-hidden="true"
             />
-          )}
-
-          {/* libmpv Player Active Status Overlay */}
-          {isMpvRunning && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 py-2 rounded-xl bg-black/80 backdrop-blur-md border border-orange-500/40 text-white shadow-2xl animate-fade-in">
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <div className="text-xs font-medium">
-                <span className="font-bold text-orange-400">libmpv Native:</span>{' '}
-                {mpvSettings.useMvtools ? `MVTools ${mpvSettings.mvtoolsFps || 60}fps (${mpvSettings.mvtoolsMode || 'flow'})` : `${mpvSettings.videoSync} • ${mpvSettings.tscale}`} {mpvSettings.enableSvp ? '• SVP' : ''}
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await electron.stopMpvPlayer();
-                  setIsMpvRunning(false);
-                }}
-                className="ml-2 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-white transition-all"
-              >
-                {preferenceSettings.language === 'id' ? 'Tutup libmpv' : 'Close libmpv'}
-              </button>
-            </div>
           )}
 
           {/* Custom Subtitles Overlay */}
@@ -5101,52 +4826,60 @@ export default function App() {
           )}
 
           {/* Context Menu */}
-          <ContextMenu 
-            show={contextMenu.show}
-            x={contextMenu.x}
-            y={contextMenu.y}
-            isPlaying={player.isPlaying}
-            onTogglePlay={togglePlay}
-            onStopPlayback={stopPlayback}
-            onToggleFullscreen={toggleFullscreen}
-            onTogglePiP={togglePiP}
-            repeatEnabled={player.repeatEnabled}
-            onToggleRepeat={() => {
-              if (player.repeatA === null || player.repeatB === null) {
-                showFeedback(t('setPointsFirst', preferenceSettings.language));
-                return;
-              }
-              player.setRepeatEnabled(prev => !prev);
-            }}
-            onLoadSubtitle={subtitles.loadSubtitle}
-            onClearPlaylist={clearPlaylist}
-            lang={preferenceSettings.language}
-            onMakeThumbnail={makeFrameAsThumbnail}
-            hasActiveVideo={!!videoRef.current && !!currentVideoIdRef.current}
-          />
+          {contextMenu.show && (
+            <Suspense fallback={null}>
+              <ContextMenu 
+                show={contextMenu.show}
+                x={contextMenu.x}
+                y={contextMenu.y}
+                isPlaying={player.isPlaying}
+                onTogglePlay={togglePlay}
+                onStopPlayback={stopPlayback}
+                onToggleFullscreen={toggleFullscreen}
+                onTogglePiP={togglePiP}
+                repeatEnabled={player.repeatEnabled}
+                onToggleRepeat={() => {
+                  if (player.repeatA === null || player.repeatB === null) {
+                    showFeedback(t('setPointsFirst', preferenceSettings.language));
+                    return;
+                  }
+                  player.setRepeatEnabled(prev => !prev);
+                }}
+                onLoadSubtitle={subtitles.loadSubtitle}
+                onClearPlaylist={clearPlaylist}
+                lang={preferenceSettings.language}
+                onMakeThumbnail={makeFrameAsThumbnail}
+                hasActiveVideo={!!videoRef.current && !!currentVideoIdRef.current}
+              />
+            </Suspense>
+          )}
 
           {/* Subtitle Browser Sidebar */}
-          <SubtitleBrowserSidebar
-            show={showSubBrowser}
-            onClose={() => setShowSubBrowser(false)}
-            onFindCurrentSync={findCurrentSync}
-            onAddSubtitleLine={addSubtitleLine}
-            onExportSrtFile={exportSrtFile}
-            editingSubId={subtitles.editingSubId}
-            editingSubText={subtitles.editingSubText}
-            onEditingSubTextChange={subtitles.setEditingSubText}
-            onCancelEdit={() => { subtitles.setEditingSubId(null); subtitles.setEditingSubText(''); }}
-            onSaveEdit={saveSubtitleEdits}
-            listRef={subBrowserListRef}
-            subBrowserData={subtitles.subBrowserData}
-            onSubBrowserDataChange={handleSubBrowserDataChange}
-            onSelectSub={handleSelectSub}
-            onShowFeedback={showFeedback}
-            lang={preferenceSettings.language || 'id'}
-            getCurrentTime={() => videoRef.current?.currentTime || 0}
-          >
-            {subtitleListContent}
-          </SubtitleBrowserSidebar>
+          {(showSubBrowser || hasOpenedSubBrowser) && (
+            <Suspense fallback={null}>
+              <SubtitleBrowserSidebar
+                show={showSubBrowser}
+                onClose={() => setShowSubBrowser(false)}
+                onFindCurrentSync={findCurrentSync}
+                onAddSubtitleLine={addSubtitleLine}
+                onExportSrtFile={exportSrtFile}
+                editingSubId={subtitles.editingSubId}
+                editingSubText={subtitles.editingSubText}
+                onEditingSubTextChange={subtitles.setEditingSubText}
+                onCancelEdit={() => { subtitles.setEditingSubId(null); subtitles.setEditingSubText(''); }}
+                onSaveEdit={saveSubtitleEdits}
+                listRef={subBrowserListRef}
+                subBrowserData={subtitles.subBrowserData}
+                onSubBrowserDataChange={handleSubBrowserDataChange}
+                onSelectSub={handleSelectSub}
+                onShowFeedback={showFeedback}
+                lang={preferenceSettings.language || 'id'}
+                getCurrentTime={() => videoRef.current?.currentTime || 0}
+              >
+                {subtitleListContent}
+              </SubtitleBrowserSidebar>
+            </Suspense>
+          )}
 
           {/* Modals and Overlays moved outside player.videoSrc condition for global accessibility */}
 
@@ -5181,7 +4914,7 @@ export default function App() {
 
           {/* Controls Overlay */}
           <div className={`absolute inset-0 pointer-events-none transition-opacity duration-700 z-30 ${showControls && !isControlsManuallyHidden ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-            
+            <Suspense fallback={null}>
             <TopControls
               onMinimize={async () => {
                 setShowPlayer(false);
@@ -5309,13 +5042,6 @@ export default function App() {
                 setIsAmbientMode(next);
                 showFeedback(next ? t('ambientOn', preferenceSettings.language || 'id') : t('ambientOff', preferenceSettings.language || 'id'));
               }}
-              isFrameInterpolation={isFrameInterpolation}
-              interpolationEngine={interpolationEngine}
-              onToggleFrameInterpolation={() => {
-                const next = !isFrameInterpolation;
-                setIsFrameInterpolation(next);
-                showFeedback(next ? t('interpolationOn', preferenceSettings.language || 'id') : t('interpolationOff', preferenceSettings.language || 'id'));
-              }}
               setRepeatA={() => {
                 const time = videoRef.current?.currentTime || 0;
                 player.setRepeatA(time);
@@ -5356,6 +5082,7 @@ export default function App() {
               onRemoveLoop={removeLoop}
               onShowAudioSettings={() => setShowAudioSettings(true)}
             />
+            </Suspense>
           </div>
            {/* Floating Show/Hide Controls Toggle Button when controls are hidden (Auto Hide on mouse movement) */}
           {isControlsManuallyHidden && (
@@ -5373,6 +5100,8 @@ export default function App() {
       )}
 
       {/* Playlist Sidebar */}
+      {(showPlaylist || hasOpenedPlaylist) && (
+        <Suspense fallback={null}>
       <PlaylistSidebar 
         show={showPlaylist}
         viewMode={playlist.playlistViewMode}
@@ -5478,6 +5207,8 @@ export default function App() {
             );
           })}
       </PlaylistSidebar>
+        </Suspense>
+      )}
 
       {/* Remaining Modals and Overlays */}
       <div onContextMenu={(e) => e.stopPropagation()} className="contents">
@@ -5529,22 +5260,26 @@ export default function App() {
         )}
 
         {/* Resume Overlay */}
-        <ResumeOverlay
-          show={showResumeOverlay && preferenceSettings.showResumeConfirmation !== false && !preferenceSettings.alwaysAutoResume}
-          savedTime={savedTime}
-          formatTime={formatTime}
-          fileSize={playlist.playlist[playlist.currentIndex]?.size}
-          videoDuration={player.duration}
-          onResume={() => {
-            if (videoRef.current && savedTime) {
-              videoRef.current.currentTime = savedTime;
-              setShowResumeOverlay(false);
-              showFeedback(t('resumingVideo', preferenceSettings.language || 'id'));
-            }
-          }}
-          onClose={() => setShowResumeOverlay(false)}
-          lang={preferenceSettings.language || 'id'}
-        />
+        {showResumeOverlay && preferenceSettings.showResumeConfirmation !== false && !preferenceSettings.alwaysAutoResume && (
+          <Suspense fallback={null}>
+            <ResumeOverlay
+              show={true}
+              savedTime={savedTime}
+              formatTime={formatTime}
+              fileSize={playlist.playlist[playlist.currentIndex]?.size}
+              videoDuration={player.duration}
+              onResume={() => {
+                if (videoRef.current && savedTime) {
+                  videoRef.current.currentTime = savedTime;
+                  setShowResumeOverlay(false);
+                  showFeedback(t('resumingVideo', preferenceSettings.language || 'id'));
+                }
+              }}
+              onClose={() => setShowResumeOverlay(false)}
+              lang={preferenceSettings.language || 'id'}
+            />
+          </Suspense>
+        )}
 
         {/* Network Stream Modal */}
         {showNetworkModal && (
@@ -5734,22 +5469,6 @@ export default function App() {
                 setIsAmbientMode(next);
                 showFeedback(next ? t('ambientOn', preferenceSettings.language || 'id') : t('ambientOff', preferenceSettings.language || 'id'));
               }}
-              isFrameInterpolation={isFrameInterpolation}
-              onToggleFrameInterpolation={() => {
-                const next = !isFrameInterpolation;
-                setIsFrameInterpolation(next);
-                showFeedback(next ? t('interpolationOn', preferenceSettings.language || 'id') : t('interpolationOff', preferenceSettings.language || 'id'));
-              }}
-              interpolationEngine={interpolationEngine}
-              onChangeInterpolationEngine={setInterpolationEngine}
-              interpolationMode={interpolationMode}
-              onChangeInterpolationMode={setInterpolationMode}
-              mpvSettings={mpvSettings}
-              onChangeMpvSettings={(newSettings) => setMpvSettings(prev => ({ ...prev, ...newSettings }))}
-              onCheckMpvAvailable={handleCheckMpvAvailable}
-              onCheckVapourSynth={electron.checkVapourSynthStatus}
-              onLaunchMpv={handleLaunchMpv}
-              isMpvRunning={isMpvRunning}
               currentVideoPath={player.videoSrc}
               enableAIFeatures={enableAIFeatures}
               onToggleAIFeatures={(enabled) => {

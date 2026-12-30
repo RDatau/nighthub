@@ -31,7 +31,6 @@ export interface ShortcutHandlers {
   onToggleEnhance?: () => void;
   onToggleSuperRes?: () => void;
   onToggleAmbientMode?: () => void;
-  onToggleFrameInterpolation?: () => void;
   onToggleShuffle?: () => void;
   onCycleRepeatMode?: () => void;
   onClearPlaylist?: () => void;
@@ -317,11 +316,6 @@ export const useKeyboardShortcuts = (handlers: ShortcutHandlers, active: boolean
       if (matchesCommand(e, 'toggleAmbientMode')) {
         e.preventDefault();
         handlers.onToggleAmbientMode?.();
-        return;
-      }
-      if (matchesCommand(e, 'toggleFrameInterpolation')) {
-        e.preventDefault();
-        handlers.onToggleFrameInterpolation?.();
         return;
       }
 

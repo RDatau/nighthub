@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Plus, Minus, Palette, Square, Clock, Settings, Monitor, RotateCcw, Save, FlipHorizontal, FlipVertical, RotateCw, Search, Volume2, Sliders, Zap, ArrowLeftRight, Cpu, Activity, Type, ChevronDown, Repeat, Database, Download, Trash2, Upload, CheckCircle2, AlertTriangle, AlertCircle, XCircle, Eye, EyeOff, Key, Sparkles, ExternalLink, Loader2, SunMedium, Layers, Move, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Check, Play, Terminal, Info, Copy, ShieldCheck, Lock, Unlock } from 'lucide-react';
 import { motion } from 'motion/react';
-import { AppearanceSettings, VideoSettings, PreferenceSettings, PlayerSettings, dbService, MpvInterpolationSettings } from '../services/db';
+import { AppearanceSettings, VideoSettings, PreferenceSettings, PlayerSettings, dbService } from '../services/db';
 import { getLocalDateString, resolveBrowserDownloadName } from '../services/fileUtils';
 import { t } from '../services/i18n';
 import { decryptBackupData } from '../services/cryptoUtils';
@@ -36,27 +36,6 @@ export const SettingsModal = ({
   onChangeVideoSizingMode,
   isAmbientMode = true,
   onToggleAmbientMode,
-  isFrameInterpolation = false,
-  onToggleFrameInterpolation,
-  interpolationEngine = 'canvas_light',
-  onChangeInterpolationEngine,
-  interpolationMode = 'optical_flow',
-  onChangeInterpolationMode,
-  mpvSettings = {
-    tscale: 'oversample',
-    videoSync: 'display-resample',
-    enableSvp: true,
-    useMvtools: true,
-    mvtoolsFps: 60,
-    mvtoolsMode: 'flow',
-    hwdec: 'auto-safe',
-    customPath: ''
-  },
-  onChangeMpvSettings,
-  onCheckMpvAvailable,
-  onCheckVapourSynth,
-  onLaunchMpv,
-  isMpvRunning = false,
   currentVideoPath,
   enableAIFeatures = true,
   onToggleAIFeatures
@@ -89,18 +68,6 @@ export const SettingsModal = ({
   onChangeVideoSizingMode?: (val: 'contain' | 'fill' | 'fit-horizontal' | 'fit-vertical' | 'original') => void;
   isAmbientMode?: boolean;
   onToggleAmbientMode?: () => void;
-  isFrameInterpolation?: boolean;
-  onToggleFrameInterpolation?: () => void;
-  interpolationEngine?: 'canvas_light' | 'libmpv';
-  onChangeInterpolationEngine?: (engine: 'canvas_light' | 'libmpv') => void;
-  interpolationMode?: 'optical_flow' | 'temporal_blend';
-  onChangeInterpolationMode?: (mode: 'optical_flow' | 'temporal_blend') => void;
-  mpvSettings?: MpvInterpolationSettings;
-  onChangeMpvSettings?: (settings: Partial<MpvInterpolationSettings>) => void;
-  onCheckMpvAvailable?: () => Promise<{ available: boolean; path?: string; version?: string; error?: string }>;
-  onCheckVapourSynth?: () => Promise<{ available: boolean; hasVapourSynth?: boolean; hasMvtools?: boolean; message?: string; installCommand?: string; error?: string }>;
-  onLaunchMpv?: () => void;
-  isMpvRunning?: boolean;
   currentVideoPath?: string;
   enableAIFeatures?: boolean;
   onToggleAIFeatures?: (enabled: boolean) => void;
@@ -186,6 +153,15 @@ export const SettingsModal = ({
         }
         return endpoint;
       };
+
+      try {
+        if ((window as any).require) {
+          const { ipcRenderer } = (window as any).require('electron');
+          if (ipcRenderer) {
+            await ipcRenderer.invoke('ensure-ai-server');
+          }
+        }
+      } catch {}
 
       const res = await fetch(getApiEndpoint('/api/ai/verify-key'), {
         method: 'POST',
@@ -960,36 +936,6 @@ export const SettingsModal = ({
               <div className="space-y-3">
                 <div className="flex justify-between items-center">
                   <label className="text-zinc-700 dark:text-zinc-300 text-[10px] uppercase font-bold tracking-[0.2em] flex items-center gap-2">
-                    <Monitor size={12} className="text-orange-600/50 dark:text-amber-500/50" /> {t('macTitleBarSetting', lang)}
-                  </label>
-                </div>
-                <label className="flex items-center justify-between p-3 rounded-xl bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/5 cursor-pointer hover:bg-black/10 dark:hover:bg-white/10 transition-colors">
-                  <div className="flex flex-col pr-4">
-                    <span className="text-sm font-bold text-zinc-800 dark:text-zinc-200">{t('macTitleBarStatus', lang)}</span>
-                    <span className="text-[10px] text-zinc-500">{t('macTitleBarDesc', lang)}</span>
-                  </div>
-                  <div className="relative inline-flex items-center cursor-pointer shrink-0">
-                    <input 
-                      type="checkbox" 
-                      className="sr-only peer" 
-                      checked={Boolean(appearanceSettings.macTitleBarMode)}
-                      onChange={e => {
-                        const enabled = e.target.checked;
-                        try {
-                          localStorage.setItem('nighthubMacTitleBarMode', String(enabled));
-                          window.dispatchEvent(new CustomEvent('nighthub-mac-titlebar-changed', { detail: enabled }));
-                        } catch {}
-                        onAppearanceSettingsChange({ ...appearanceSettings, macTitleBarMode: enabled });
-                      }}
-                    />
-                    <div className="w-9 h-5 bg-zinc-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-gray-600 peer-checked:bg-orange-500 dark:peer-checked:bg-amber-500"></div>
-                  </div>
-                </label>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <label className="text-zinc-700 dark:text-zinc-300 text-[10px] uppercase font-bold tracking-[0.2em] flex items-center gap-2">
                     <Repeat size={12} className="text-orange-600/50 dark:text-amber-500/50" /> {t('showLoopsOnHome', lang)}
                   </label>
                 </div>
@@ -1350,223 +1296,6 @@ export const SettingsModal = ({
                     />
                   </button>
                 </div>
-              </div>
-
-              {/* Smooth Video Transition (Transisi Antar Video) */}
-              <div className="p-4 rounded-xl border border-black/10 dark:border-white/10 bg-black/5 dark:bg-white/5 space-y-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-orange-500/10 dark:bg-amber-500/10 text-orange-500 dark:text-amber-500 shrink-0">
-                      <Sparkles size={18} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-bold text-zinc-900 dark:text-white">
-                          {t('videoTransitionTitle', lang)}
-                        </h4>
-                        {(preferenceSettings.videoTransition || 'blur') !== 'none' && (
-                          <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-orange-500/10 dark:bg-amber-500/10 text-orange-600 dark:text-amber-400 border border-orange-500/20 dark:border-amber-500/20">
-                            {preferenceSettings.videoTransition === 'crossfade' ? 'Crossfade' : preferenceSettings.videoTransition === 'zoom' ? 'Zoom' : preferenceSettings.videoTransition === 'fade-black' ? 'Fade to Black' : 'Blur'}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-                        {t('videoTransitionDesc', lang)}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const current = preferenceSettings.videoTransition || 'none';
-                      const next = current === 'none' ? 'crossfade' : 'none';
-                      onPreferenceSettingsChange({ 
-                        ...preferenceSettings, 
-                        videoTransition: next,
-                        videoTransitionDuration: preferenceSettings.videoTransitionDuration || 500
-                      });
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      (preferenceSettings.videoTransition || 'none') !== 'none' ? 'bg-orange-500 dark:bg-amber-500' : 'bg-black/20 dark:bg-white/20'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        (preferenceSettings.videoTransition || 'none') !== 'none' ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {(preferenceSettings.videoTransition || 'none') !== 'none' && (
-                  <div className="pt-3 border-t border-black/5 dark:border-white/5 space-y-4">
-                    {/* Pilihan Gaya Transisi */}
-                    <div className="space-y-2">
-                      <label className="text-[10px] uppercase font-bold tracking-wider text-zinc-600 dark:text-zinc-400">
-                        {t('transitionEffect', lang)}
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {[
-                          { id: 'blur', label: t('transitionBlur', lang), icon: '✨' },
-                          { id: 'crossfade', label: t('transitionCrossfade', lang), icon: '🔀' },
-                          { id: 'zoom', label: t('transitionZoom', lang), icon: '🔍' },
-                          { id: 'fade-black', label: t('transitionFadeBlack', lang), icon: '🌑' },
-                        ].map((opt) => {
-                          const isSelected = (preferenceSettings.videoTransition || 'blur') === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onPreferenceSettingsChange({ ...preferenceSettings, videoTransition: opt.id as any })}
-                              className={`p-2.5 rounded-xl border text-left transition-all text-xs flex flex-col gap-1.5 ${
-                                isSelected
-                                  ? 'bg-orange-500/10 dark:bg-amber-500/10 border-orange-500/40 dark:border-amber-500/40 text-orange-600 dark:text-amber-400 font-bold shadow-sm'
-                                  : 'bg-black/5 dark:bg-white/5 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-black/10 dark:hover:bg-white/10'
-                              }`}
-                            >
-                              <span className="text-base">{opt.icon}</span>
-                              <span className="text-[11px] leading-tight font-medium">{opt.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Durasi Transisi */}
-                    <div className="space-y-2">
-                      <div className="flex justify-between items-center text-[10px] font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
-                        <span>{t('transitionDurationLabel', lang)}</span>
-                        <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                          {preferenceSettings.videoTransitionDuration || 350}ms
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { val: 200, label: t('transitionFast', lang) },
-                          { val: 350, label: t('transitionNormal', lang) },
-                          { val: 500, label: t('transitionSmooth', lang) },
-                        ].map((d) => {
-                          const isSelected = (preferenceSettings.videoTransitionDuration || 350) === d.val;
-                          return (
-                            <button
-                              key={d.val}
-                              type="button"
-                              onClick={() => onPreferenceSettingsChange({ ...preferenceSettings, videoTransitionDuration: d.val })}
-                              className={`py-2 px-3 rounded-lg border text-center text-xs font-semibold transition-all ${
-                                isSelected
-                                  ? 'bg-orange-500/10 dark:bg-amber-500/10 border-orange-500/40 dark:border-amber-500/40 text-orange-600 dark:text-amber-400'
-                                  : 'bg-black/5 dark:bg-white/5 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-black/10 dark:hover:bg-white/10'
-                              }`}
-                            >
-                              {d.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Frame Interpolation (Motion Smooth) */}
-              <div className="p-4 rounded-xl border border-black/10 dark:border-white/10 bg-black/5 dark:bg-white/5 space-y-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-lg bg-orange-500/10 dark:bg-amber-500/10 text-orange-500 dark:text-amber-500 shrink-0">
-                      <Layers size={18} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-bold text-zinc-900 dark:text-white">
-                          {t('settingInterpolation', lang)}
-                        </h4>
-                        {isFrameInterpolation && (
-                          <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-orange-500/10 dark:bg-amber-500/10 text-orange-600 dark:text-amber-400 border border-orange-500/20 dark:border-amber-500/20">
-                            {lang === 'id' ? 'Metode Ringan (60 FPS)' : 'Light Method (60 FPS)'}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-                        {t('interpolationDesc', lang)}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleFrameInterpolation && onToggleFrameInterpolation()}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      isFrameInterpolation ? 'bg-orange-500 dark:bg-amber-500' : 'bg-black/20 dark:bg-white/20'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                        isFrameInterpolation ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {isFrameInterpolation && (
-                  <div className="pt-3 border-t border-black/5 dark:border-white/5 space-y-3.5">
-                    {/* Metode Ringan Banner */}
-                    <div className="p-3.5 rounded-xl border border-orange-500/30 dark:border-amber-500/30 bg-orange-500/5 dark:bg-amber-500/5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Cpu size={16} className="text-orange-500 dark:text-amber-400 shrink-0" />
-                          <span className="text-xs font-bold text-orange-600 dark:text-amber-400">
-                            {lang === 'id' ? 'Metode Ringan (Akselerasi WebGL Shader)' : 'Light Method (WebGL Shader Acceleration)'}
-                          </span>
-                        </div>
-                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-orange-500/15 dark:bg-amber-500/15 text-orange-600 dark:text-amber-400">
-                          {lang === 'id' ? '60 FPS Universal' : 'Universal 60 FPS'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                        {lang === 'id'
-                          ? 'Menggunakan akselerasi GPU shader browser langsung yang sangat hemat daya dan lancar. Berjalan otomatis tanpa memerlukan instalasi software pihak ketiga.'
-                          : 'Uses direct browser GPU shader acceleration which is battery-friendly and smooth. Runs automatically without requiring third-party software.'}
-                      </p>
-                    </div>
-
-                    {/* Algoritma Shader */}
-                    <div className="p-3 rounded-lg bg-black/5 dark:bg-white/5 border border-black/5 dark:border-white/5 space-y-2">
-                      <span className="text-[10px] font-bold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider">
-                        {lang === 'id' ? 'Pilihan Algoritma Gerakan' : 'Motion Algorithm Option'}
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onChangeInterpolationMode && onChangeInterpolationMode('optical_flow')}
-                          className={`p-2.5 rounded-lg text-left transition-all border ${
-                            interpolationMode === 'optical_flow'
-                              ? 'bg-orange-500/15 dark:bg-amber-500/15 border-orange-500/50 dark:border-amber-500/50 text-orange-600 dark:text-amber-400 font-bold'
-                              : 'bg-black/5 dark:bg-white/5 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-black/10 dark:hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="text-xs">{t('interpolationModeOptFlow', lang)}</div>
-                          <div className="text-[10px] opacity-80 mt-0.5">
-                            {lang === 'id' ? 'Prediksi vektor gerak piksel (Lebih halus & dinamis)' : 'Pixel motion vector prediction (Smoother & dynamic)'}
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => onChangeInterpolationMode && onChangeInterpolationMode('temporal_blend')}
-                          className={`p-2.5 rounded-lg text-left transition-all border ${
-                            interpolationMode === 'temporal_blend'
-                              ? 'bg-orange-500/15 dark:bg-amber-500/15 border-orange-500/50 dark:border-amber-500/50 text-orange-600 dark:text-amber-400 font-bold'
-                              : 'bg-black/5 dark:bg-white/5 border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-black/10 dark:hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="text-xs">{t('interpolationModeBlend', lang)}</div>
-                          <div className="text-[10px] opacity-80 mt-0.5">
-                            {lang === 'id' ? 'Transisi lembut bebas artefak (Sangat ringan)' : 'Soft artifact-free transition (Ultra light)'}
-                          </div>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="space-y-3">
